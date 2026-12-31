@@ -1,0 +1,16 @@
+services:
+  shiguang:
+    build: .
+    image: shiguang:latest
+    container_name: shiguang
+    ports:
+      - "${PORT:-8787}:8787"
+    volumes:
+      - ./data:/data
+    environment:
+      - AI_BASE_URL=${AI_BASE_URL:-}
+      - AI_API_KEY=${AI_API_KEY:-}
+      - AI_MODEL=${AI_MODEL:-}
+      - AI_VISION_MODEL=${AI_VISION_MODEL:-}
+      - SESSION_DAYS=${SESSION_DAYS:-180}
+    restart: unless-stopped

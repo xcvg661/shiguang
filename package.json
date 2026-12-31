@@ -1,0 +1,10 @@
+{
+  "name": "shiguang",
+  "private": true,
+  "type": "module",
+  "description": "食光：自托管的饮食记录与营养分析 App（Node + SQLite + React PWA）",
+  "scripts": {
+    "dev:server": "node --experimental-sqlite server/index.js",
+    "build:web": "cd web && npm run build"
+  }
+}

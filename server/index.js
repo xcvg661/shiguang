@@ -1,0 +1,368 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { db, UPLOAD_DIR, getSetting, setSetting } from './db.js';
+import { createUser, verifyUser, createSession, sessionUser, dropSession, tokenUser, newToken } from './auth.js';
+import { recognize, aiTest } from './ai.js';
+
+const PORT = Number(process.env.PORT || 8787);
+const WEB_DIR = path.join(import.meta.dirname, '..', 'web', 'dist');
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png',
+  '.webmanifest': 'application/manifest+json', '.json': 'application/json; charset=utf-8',
+  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.ico': 'image/x-icon',
+};
+const MEALS = ['breakfast', 'lunch', 'dinner', 'snack'];
+
+function send(res, code, data, headers = {}) {
+  const body = typeof data === 'string' ? data : JSON.stringify(data);
+  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', ...headers });
+  res.end(body);
+}
+function readBody(req, limit = 12 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    let size = 0; const chunks = [];
+    req.on('data', (c) => { size += c.length; if (size > limit) { reject(new Error('body too large')); req.destroy(); } else chunks.push(c); });
+    req.on('end', () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch { reject(new Error('bad json')); } });
+    req.on('error', reject);
+  });
+}
+function auth(req) {
+  let tok = '';
+  const h = req.headers.authorization || '';
+  if (h.startsWith('Bearer ')) tok = h.slice(7).trim();
+  if (!tok) { const m = (req.headers.cookie || '').match(/(?:^|; )sg_token=([0-9a-f]+)/); if (m) tok = m[1]; }
+  if (!tok) return null;
+  return sessionUser(tok) || tokenUser(tok);
+}
+const todayStr = () => new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+const validDate = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d);
+const n = (v) => (v === null || v === undefined || v === '' ? null : Number(v));
+
+function calcTargets(p) {
+  const w = p.weight || 65, h = p.height || 170, a = p.age || 30;
+  const bmr = 10 * w + 6.25 * h - 5 * a + (p.sex === 'female' ? -161 : 5);
+  let kcal = Math.round(bmr * (p.activity || 1.4));
+  kcal += p.goal === 'lose' ? -400 : p.goal === 'gain' ? 300 : 0;
+  kcal = Math.max(1200, kcal);
+  const protein = Math.round(w * 1.6);
+  const fat = Math.round((kcal * 0.27) / 9);
+  const carb = Math.max(0, Math.round((kcal - protein * 4 - fat * 9) / 4));
+  return { kcal_target: kcal, protein_target: protein, fat_target: fat, carb_target: carb };
+}
+
+function totalsOf(userId, date) {
+  const r = db.prepare(`select coalesce(sum(kcal),0) kcal, coalesce(sum(protein),0) protein,
+    coalesce(sum(fat),0) fat, coalesce(sum(carb),0) carb, coalesce(sum(fiber),0) fiber, coalesce(sum(na),0) na
+    from entries where user_id=? and date=?`).get(userId, date);
+  return { kcal: Math.round(r.kcal), protein: Math.round(r.protein * 10) / 10, fat: Math.round(r.fat * 10) / 10, carb: Math.round(r.carb * 10) / 10, fiber: Math.round(r.fiber * 10) / 10, na: Math.round(r.na) };
+}
+
+const server = http.createServer(async (req, res) => {
+  const u = new URL(req.url, 'http://x');
+  const p = u.pathname;
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  if (req.method === 'OPTIONS') return send(res, 204, '');
+  try {
+    if (p.startsWith('/uploads/')) return serveFile(res, path.join(UPLOAD_DIR, path.basename(p)), true);
+    if (!p.startsWith('/api/')) return serveStatic(res, p);
+    return await api(req, res, p, u);
+  } catch (e) {
+    console.error(req.method, p, e.message);
+    return send(res, e.message === 'body too large' ? 413 : 400, { error: e.message });
+  }
+});
+
+async function api(req, res, p, u) {
+  const M = req.method;
+  const user = auth(req);
+  const need = () => { if (!user) throw new Error('未登录'); return user; };
+
+  // ---------- 账号 ----------
+  if (p === '/api/config') {
+    return send(res, 200, { registration_open: getSetting('registration_open') !== '0' });
+  }
+  if (p === '/api/register' && M === 'POST') {
+    const b = await readBody(req);
+    if (getSetting('registration_open') === '0') throw new Error('实例已关闭注册，请联系管理员');
+    if (!/^[a-zA-Z0-9_\u4e00-\u9fa5]{2,20}$/.test(b.username || '')) throw new Error('用户名 2-20 位');
+    if ((b.password || '').length < 6) throw new Error('密码至少 6 位');
+    if (db.prepare('select count(*) c from users where username=?').get(b.username).c) throw new Error('用户名已存在');
+    const id = createUser(b.username, b.password);
+    return send(res, 200, { token: createSession(id) });
+  }
+  if (p === '/api/login' && M === 'POST') {
+    const b = await readBody(req);
+    const x = verifyUser(b.username || '', b.password || '');
+    if (!x) return send(res, 401, { error: '用户名或密码错误' });
+    return send(res, 200, { token: createSession(x.id) });
+  }
+  if (p === '/api/logout' && M === 'POST') {
+    const h = req.headers.authorization || '';
+    if (h.startsWith('Bearer ')) dropSession(h.slice(7).trim());
+    return send(res, 200, { ok: 1 });
+  }
+  if (p === '/api/me') {
+    const x = need();
+    return send(res, 200, { id: x.id, username: x.username, is_admin: !!x.is_admin, registration_open: getSetting('registration_open') !== '0' });
+  }
+  if (p === '/api/users' && M === 'GET') {
+    need(); if (!user.is_admin) throw new Error('需要管理员');
+    return send(res, 200, db.prepare('select id,username,is_admin,created_at from users').all());
+  }
+  if (p === '/api/users/openreg' && M === 'PUT') {
+    need(); if (!user.is_admin) throw new Error('需要管理员');
+    const b = await readBody(req);
+    setSetting('registration_open', b.open ? '1' : '0');
+    return send(res, 200, { open: getSetting('registration_open') !== '0' });
+  }
+
+  // ---------- 档案 ----------
+  if (p === '/api/profile') {
+    const x = need();
+    if (M === 'GET') return send(res, 200, db.prepare('select * from profile where user_id=?').get(x.id));
+    if (M === 'PUT') {
+      const b = await readBody(req);
+      const cur = db.prepare('select * from profile where user_id=?').get(x.id);
+      const merged = { ...cur, sex: b.sex ?? cur.sex, age: n(b.age) ?? cur.age, height: n(b.height) ?? cur.height, weight: n(b.weight) ?? cur.weight, goal: b.goal ?? cur.goal, activity: n(b.activity) ?? cur.activity };
+      let t = { kcal_target: n(b.kcal_target) ?? cur.kcal_target, protein_target: n(b.protein_target) ?? cur.protein_target, fat_target: n(b.fat_target) ?? cur.fat_target, carb_target: n(b.carb_target) ?? cur.carb_target };
+      if (b.recalc) t = calcTargets(merged);
+      db.prepare(`update profile set sex=?,age=?,height=?,weight=?,goal=?,activity=?,kcal_target=?,protein_target=?,fat_target=?,carb_target=? where user_id=?`)
+        .run(merged.sex, merged.age, merged.height, merged.weight, merged.goal, merged.activity, t.kcal_target, t.protein_target, t.fat_target, t.carb_target, x.id);
+      if (b.weight && n(b.weight) !== cur.weight) db.prepare(`insert into weights(user_id,date,kg,source) values(?,?,?,'manual') on conflict(user_id,date) do update set kg=excluded.kg, updated_at=datetime('now')`).run(x.id, todayStr(), n(b.weight));
+      return send(res, 200, db.prepare('select * from profile where user_id=?').get(x.id));
+    }
+  }
+
+  // ---------- 记录 ----------
+  if (p === '/api/day') {
+    const x = need();
+    const date = validDate(u.searchParams.get('date')) ? u.searchParams.get('date') : todayStr();
+    const entries = db.prepare('select * from entries where user_id=? and date=? order by id').all(x.id, date);
+    const profile = db.prepare('select * from profile where user_id=?').get(x.id);
+    const w = db.prepare('select * from weights where user_id=? and date=?').get(x.id, date);
+    const summary = db.prepare('select id,title,created_at from summaries where user_id=? and date=? order by id desc limit 1').get(x.id, date);
+    return send(res, 200, { date, entries, totals: totalsOf(x.id, date), profile, weight: w || null, summary: summary || null });
+  }
+  if (p === '/api/entries' && M === 'POST') {
+    const x = need();
+    const b = await readBody(req);
+    const date = validDate(b.date) ? b.date : todayStr();
+    if (!b.name) throw new Error('食物名不能为空');
+    const meal = MEALS.includes(b.meal) ? b.meal : 'snack';
+    const r = db.prepare(`insert into entries(user_id,date,meal,name,amount,unit,kcal,protein,fat,carb,fiber,na,source,photo)
+      values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(x.id, date, meal, String(b.name).slice(0, 60), n(b.amount), b.unit || 'g',
+      n(b.kcal) || 0, n(b.protein), n(b.fat), n(b.carb), n(b.fiber), n(b.na), b.source || 'manual', b.photo || null);
+    db.prepare(`insert into personal_foods(user_id,name,amount,unit,kcal,protein,fat,carb,fiber,na)
+      values(?,?,?,?,?,?,?,?,?,?)
+      on conflict(user_id,name,amount,unit) do update set times=times+1, last_at=datetime('now'),
+      kcal=excluded.kcal, protein=excluded.protein, fat=excluded.fat, carb=excluded.carb, fiber=excluded.fiber, na=excluded.na`)
+      .run(x.id, String(b.name).slice(0, 60), n(b.amount), b.unit || 'g', n(b.kcal) || 0, n(b.protein), n(b.fat), n(b.carb), n(b.fiber), n(b.na));
+    return send(res, 200, { id: Number(r.lastInsertRowid) });
+  }
+  let m = p.match(/^\/api\/entries\/(\d+)$/);
+  if (m) {
+    const x = need();
+    const e = db.prepare('select * from entries where id=? and user_id=?').get(+m[1], x.id);
+    if (!e) throw new Error('记录不存在');
+    if (M === 'PUT') {
+      const b = await readBody(req);
+      db.prepare(`update entries set meal=?,name=?,amount=?,unit=?,kcal=?,protein=?,fat=?,carb=?,fiber=?,na=? where id=?`)
+        .run(MEALS.includes(b.meal) ? b.meal : e.meal, b.name ?? e.name, n(b.amount) ?? e.amount, b.unit ?? e.unit,
+          n(b.kcal) ?? e.kcal, n(b.protein) ?? e.protein, n(b.fat) ?? e.fat, n(b.carb) ?? e.carb, n(b.fiber) ?? e.fiber, n(b.na) ?? e.na, e.id);
+      return send(res, 200, { ok: 1 });
+    }
+    if (M === 'DELETE') { db.prepare('delete from entries where id=?').run(e.id); return send(res, 200, { ok: 1 }); }
+  }
+
+  // ---------- 食物库 ----------
+  if (p === '/api/foods') {
+    need();
+    const q = (u.searchParams.get('q') || '').trim().slice(0, 30);
+    if (!q) {
+      const recent = db.prepare('select * from personal_foods where user_id=? order by last_at desc limit 12').all(user.id);
+      return send(res, 200, { personal: recent, public: [] });
+    }
+    const like = `%${q}%`;
+    const personal = db.prepare('select * from personal_foods where user_id=? and name like ? order by times desc limit 10').all(user.id, like);
+    const pub = db.prepare('select name,cat,sub,kcal,protein,fat,carb,fiber,na from foods_public where name like ? order by length(name) limit 30').all(like);
+    return send(res, 200, { personal, public: pub });
+  }
+  if (p === '/api/personal' && M === 'DELETE') {
+    const x = need();
+    const id = u.searchParams.get('id');
+    db.prepare('delete from personal_foods where id=? and user_id=?').run(+id, x.id);
+    return send(res, 200, { ok: 1 });
+  }
+  // 扫码：代理 Open Food Facts（ODbL），按条码查包装商品营养（每100g）
+  if (p === '/api/barcode' && M === 'GET') {
+    need();
+    const code = (u.searchParams.get('code') || '').trim();
+    if (!/^\d{6,14}$/.test(code)) throw new Error('条码格式不正确');
+    const r = await fetch(`https://world.openfoodfacts.org/api/v2/product/${code}.json`, { signal: AbortSignal.timeout(15000) });
+    const j = await r.json();
+    if (j.status !== 1 || !j.product) return send(res, 404, { error: 'Open Food Facts 未收录该条码，可改用 AI 识别或手动录入' });
+    const pr = j.product, nt = pr.nutriments || {};
+    const kcal = nt['energy-kcal_100g'] ?? (nt.energy_value_100g ? nt.energy_value_100g / 4.184 : null);
+    const g = (v, d) => (v == null ? null : Math.round(v * 10 ** d) / 10 ** d);
+    return send(res, 200, {
+      name: String(pr.product_name_zh || pr.product_name_cn || pr.product_name || code).slice(0, 80),
+      brand: String(pr.brands || '').slice(0, 40),
+      kcal: kcal ? Math.round(kcal) : null,
+      protein: g(nt.proteins_100g, 1), fat: g(nt.fat_100g, 1), carb: g(nt.carbohydrates_100g, 1),
+      fiber: g(nt.fiber_100g, 1), na: nt.sodium_100g != null ? Math.round(nt.sodium_100g * 1000) : null,
+    });
+  }
+
+  // ---------- AI ----------
+  if (p === '/api/ai/recognize' && M === 'POST') {
+    need();
+    const b = await readBody(req);
+    const items = await recognize({ text: b.text, image: b.image });
+    return send(res, 200, { items });
+  }
+  if (p === '/api/ai/config') {
+    const x = need();
+    if (M === 'GET') {
+      return send(res, 200, {
+        baseUrl: getSetting('ai_base_url') || process.env.AI_BASE_URL || '',
+        model: getSetting('ai_model') || process.env.AI_MODEL || '',
+        visionModel: getSetting('ai_vision_model') || '',
+        hasKey: Boolean(getSetting('ai_api_key') || process.env.AI_API_KEY),
+        ready: Boolean((getSetting('ai_base_url') || process.env.AI_BASE_URL) && (getSetting('ai_api_key') || process.env.AI_API_KEY) && (getSetting('ai_model') || process.env.AI_MODEL)),
+      });
+    }
+    if (M === 'PUT') {
+      if (!x.is_admin) throw new Error('需要管理员');
+      const b = await readBody(req);
+      if (b.baseUrl !== undefined) setSetting('ai_base_url', String(b.baseUrl).trim());
+      if (b.model !== undefined) setSetting('ai_model', String(b.model).trim());
+      if (b.visionModel !== undefined) setSetting('ai_vision_model', String(b.visionModel).trim());
+      if (b.apiKey) setSetting('ai_api_key', String(b.apiKey).trim());
+      return send(res, 200, { ok: 1 });
+    }
+  }
+  if (p === '/api/ai/test' && M === 'POST') {
+    need(); if (!user.is_admin) throw new Error('需要管理员');
+    return send(res, 200, { reply: await aiTest() });
+  }
+
+  // ---------- 每日总结收件箱 ----------
+  if (p === '/api/inbox/summary' && M === 'POST') {
+    const x = need();
+    const b = await readBody(req);
+    const date = validDate(b.date) ? b.date : todayStr();
+    if (!b.content) throw new Error('content 不能为空');
+    const r = db.prepare('insert into summaries(user_id,date,title,content,source) values(?,?,?,?,?)')
+      .run(x.id, date, String(b.title || '每日总结').slice(0, 60), String(b.content).slice(0, 20000), b.source || 'external');
+    return send(res, 200, { id: Number(r.lastInsertRowid) });
+  }
+  if (p === '/api/summaries') {
+    const x = need();
+    if (M === 'GET') {
+      const days = Math.min(365, Math.max(1, Number(u.searchParams.get('days') || 30)));
+      const list = db.prepare('select id,date,title,substr(content,1,80) preview,source,created_at from summaries where user_id=? and date >= date(?,?) order by date desc, id desc')
+        .all(x.id, todayStr(), `-${days} day`);
+      return send(res, 200, list);
+    }
+  }
+  m = p.match(/^\/api\/summaries\/(\d+)$/);
+  if (m) {
+    const x = need();
+    const s = db.prepare('select * from summaries where id=? and user_id=?').get(+m[1], x.id);
+    if (!s) throw new Error('不存在');
+    if (M === 'GET') return send(res, 200, s);
+    if (M === 'DELETE') { db.prepare('delete from summaries where id=?').run(s.id); return send(res, 200, { ok: 1 }); }
+  }
+
+  // ---------- 个人 API 令牌 ----------
+  if (p === '/api/tokens') {
+    const x = need();
+    if (M === 'GET') return send(res, 200, db.prepare('select token,label,created_at from api_tokens where user_id=?').all(x.id).map((t) => ({ ...t, token: t.token.slice(0, 6) + '…' + t.token.slice(-4) })));
+    if (M === 'POST') {
+      const b = await readBody(req);
+      const t = newToken();
+      db.prepare('insert into api_tokens(token,user_id,label) values(?,?,?)').run(t, x.id, String(b.label || '默认').slice(0, 30));
+      return send(res, 200, { token: t });
+    }
+  }
+  m = p.match(/^\/api\/tokens\/([0-9a-f]+)$/);
+  if (m && M === 'DELETE') {
+    const x = need();
+    db.prepare('delete from api_tokens where token=? and user_id=?').run(m[1], x.id);
+    return send(res, 200, { ok: 1 });
+  }
+
+  // ---------- 体重 ----------
+  if (p === '/api/weights') {
+    const x = need();
+    if (M === 'GET') {
+      const days = Math.min(3650, Math.max(1, Number(u.searchParams.get('days') || 90)));
+      return send(res, 200, db.prepare('select * from weights where user_id=? and date >= date(?,?) order by date').all(x.id, todayStr(), `-${days} day`));
+    }
+    if (M === 'POST') {
+      const b = await readBody(req);
+      const date = validDate(b.date) ? b.date : todayStr();
+      db.prepare(`insert into weights(user_id,date,kg,body_fat,source,updated_at) values(?,?,?,?,?,datetime('now'))
+        on conflict(user_id,date) do update set kg=excluded.kg, body_fat=excluded.body_fat, source=excluded.source, updated_at=datetime('now')`)
+        .run(x.id, date, n(b.kg), n(b.body_fat), b.source || 'manual');
+      return send(res, 200, { ok: 1 });
+    }
+  }
+
+  // ---------- 统计 / 导出 ----------
+  if (p === '/api/stats') {
+    const x = need();
+    const from = u.searchParams.get('from') || todayStr(), to = u.searchParams.get('to') || todayStr();
+    const rows = db.prepare(`select date, sum(kcal) kcal, sum(protein) protein, sum(fat) fat, sum(carb) carb
+      from entries where user_id=? and date between ? and ? group by date order by date`).all(x.id, from, to);
+    const ws = db.prepare('select date, kg from weights where user_id=? and date between ? and ? order by date').all(x.id, from, to);
+    return send(res, 200, { days: rows, weights: ws });
+  }
+  if (p === '/api/export/day') {
+    const x = need();
+    const date = validDate(u.searchParams.get('date')) ? u.searchParams.get('date') : todayStr();
+    return send(res, 200, {
+      date,
+      profile: db.prepare('select * from profile where user_id=?').get(x.id),
+      weight: db.prepare('select * from weights where user_id=? and date=?').get(x.id, date) || null,
+      entries: db.prepare('select meal,name,amount,unit,kcal,protein,fat,carb,fiber,na from entries where user_id=? and date=?').all(x.id, date),
+      totals: totalsOf(x.id, date),
+    });
+  }
+
+  // ---------- 照片 ----------
+  if (p === '/api/photos' && M === 'POST') {
+    need();
+    const b = await readBody(req);
+    const m2 = /^data:image\/(jpeg|png|webp);base64,(.+)$/s.exec(b.data || '');
+    if (!m2) throw new Error('需要 dataUrl');
+    const buf = Buffer.from(m2[2], 'base64');
+    if (buf.length > 8 * 1024 * 1024) throw new Error('图片过大');
+    const name = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${m2[1] === 'jpeg' ? 'jpg' : m2[1]}`;
+    fs.writeFileSync(path.join(UPLOAD_DIR, name), buf);
+    return send(res, 200, { url: `/uploads/${name}` });
+  }
+
+  return send(res, 404, { error: 'not found' });
+}
+
+function serveFile(res, file, uploads) {
+  if (uploads && path.basename(file) !== file.split('/').pop()) return send(res, 400, 'bad');
+  if (!fs.existsSync(file)) return send(res, 404, 'not found');
+  res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'public, max-age=86400' });
+  fs.createReadStream(file).pipe(res);
+}
+function serveStatic(res, p) {
+  let file = path.join(WEB_DIR, p === '/' ? 'index.html' : p);
+  if (!file.startsWith(WEB_DIR)) return send(res, 400, 'bad');
+  if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(WEB_DIR, 'index.html');
+  if (!fs.existsSync(file)) return send(res, 200, '食光 server：前端尚未构建（开发模式请用 vite dev）。');
+  serveFile(res, file, false);
+}
+
+server.listen(PORT, () => console.log(`食光 server on http://0.0.0.0:${PORT}`));

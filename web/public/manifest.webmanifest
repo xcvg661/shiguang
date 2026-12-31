@@ -1,0 +1,10 @@
+{
+  "name": "食光",
+  "short_name": "食光",
+  "description": "自托管的饮食记录与营养分析",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f5f6fa",
+  "theme_color": "#2f7bff",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

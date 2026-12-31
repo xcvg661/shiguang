@@ -1,0 +1,259 @@
+import React, { useEffect, useState } from 'react';
+import { api, setToken } from '../api.js';
+
+const GOALS = [['lose', '减脂'], ['maintain', '保持'], ['gain', '增肌']];
+const ACTS = [[1.2, '久坐少动'], [1.375, '轻度活动'], [1.55, '中度活动'], [1.725, '高强度'], [1.9, '专业训练']];
+
+export default function Settings({ user, onLogout }) {
+  const [tab, setTab] = useState('me');
+  return (
+    <div>
+      <div className="seg" style={{ marginBottom: 12 }}>
+        {[['me', '我的档案'], ['ai', 'AI 服务'], ['data', '数据与接入']].map(([k, t]) => (
+          <button key={k} className={k === tab ? 'on' : ''} onClick={() => setTab(k)}>{t}</button>
+        ))}
+      </div>
+      {tab === 'me' && <Profile />}
+      {tab === 'ai' && <Ai />}
+      {tab === 'data' && <Data user={user} />}
+      <div className="card">
+        <div className="row" style={{ justifyContent: 'space-between' }}>
+          <div><b>{user.username}</b>{user.is_admin ? <span className="sub"> · 管理员</span> : ''}</div>
+          <button className="btn sm ghost" onClick={async () => { await api('/api/logout', { method: 'POST' }).catch(() => {}); setToken(''); onLogout(); }}>退出登录</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Profile() {
+  const [p, setP] = useState(null);
+  const [msg, setMsg] = useState('');
+  useEffect(() => { api('/api/profile').then(setP).catch(() => {}); }, []);
+  if (!p) return <div className="center">加载中…</div>;
+  const set = (k, v) => setP({ ...p, [k]: v });
+
+  const save = async (recalc) => {
+    setMsg('');
+    try {
+      const r = await api('/api/profile', { method: 'PUT', body: { ...p, recalc } });
+      setP(r);
+      setMsg(recalc ? '目标已重新计算' : '已保存');
+      setTimeout(() => setMsg(''), 1800);
+    } catch (e) { setMsg(e.message); }
+  };
+
+  return (
+    <>
+      <div className="card">
+        <h3>基本信息</h3>
+        <div className="field"><label>性别</label>
+          <select value={p.sex} onChange={(e) => set('sex', e.target.value)}>
+            <option value="male">男</option><option value="female">女</option>
+          </select></div>
+        <div className="field"><label>年龄</label><input type="number" value={p.age ?? ''} onChange={(e) => set('age', e.target.value)} /><span className="unit">岁</span></div>
+        <div className="field"><label>身高</label><input type="number" value={p.height ?? ''} onChange={(e) => set('height', e.target.value)} /><span className="unit">cm</span></div>
+        <div className="field"><label>体重</label><input type="number" step="0.1" value={p.weight ?? ''} onChange={(e) => set('weight', e.target.value)} /><span className="unit">kg</span></div>
+      </div>
+
+      <div className="card">
+        <h3>目标</h3>
+        <div className="field"><label>方向</label>
+          <select value={p.goal} onChange={(e) => set('goal', e.target.value)}>{GOALS.map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></div>
+        <div className="field"><label>活动量</label>
+          <select value={p.activity} onChange={(e) => set('activity', Number(e.target.value))}>{ACTS.map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></div>
+        <div className="field"><label>每日热量</label><input type="number" value={p.kcal_target ?? ''} onChange={(e) => set('kcal_target', e.target.value)} /><span className="unit">kcal</span></div>
+        <div className="cand-grid" style={{ marginTop: 10 }}>
+          {[['protein_target', '蛋白 g'], ['carb_target', '碳水 g'], ['fat_target', '脂肪 g']].map(([k, t]) => (
+            <label key={k}>{t}<input type="number" value={p[k] ?? ''} onChange={(e) => set(k, e.target.value)} /></label>
+          ))}
+        </div>
+        {msg && <div className="sub" style={{ marginTop: 8, color: 'var(--green)' }}>{msg}</div>}
+        <div className="row" style={{ gap: 8, marginTop: 12 }}>
+          <button className="btn ghost sm grow" onClick={() => save(true)}>按身高体重自动算</button>
+          <button className="btn sm grow" onClick={() => save(false)}>保存</button>
+        </div>
+      </div>
+
+      <WeightCard p={p} onSaved={setP} />
+    </>
+  );
+}
+
+function WeightCard({ p, onSaved }) {
+  const [list, setList] = useState([]);
+  const [kg, setKg] = useState('');
+  const [bf, setBf] = useState('');
+  const load = () => api('/api/weights?days=30').then(setList).catch(() => {});
+  useEffect(load, []);
+  const add = async () => {
+    if (!kg) return;
+    await api('/api/weights', { method: 'POST', body: { kg: Number(kg), body_fat: bf === '' ? null : Number(bf) } });
+    setKg(''); setBf('');
+    const r = await api('/api/profile', { method: 'PUT', body: { weight: Number(kg) } });
+    onSaved(r);
+    load();
+  };
+  return (
+    <div className="card">
+      <h3>体重记录<small className="hint">Android App 会自动从 Health Connect 同步</small></h3>
+      <div className="row" style={{ gap: 8 }}>
+        <input type="number" step="0.1" placeholder="kg" value={kg} onChange={(e) => setKg(e.target.value)} style={{ flex: 1, padding: '9px 12px', borderRadius: 10, border: '1px solid var(--line)' }} />
+        <input type="number" step="0.1" placeholder="体脂%" value={bf} onChange={(e) => setBf(e.target.value)} style={{ width: 80, padding: '9px 12px', borderRadius: 10, border: '1px solid var(--line)' }} />
+        <button className="btn sm" onClick={add}>记</button>
+      </div>
+      <div style={{ marginTop: 10 }}>
+        {list.slice(-8).reverse().map((w) => (
+          <div className="row" key={w.date} style={{ justifyContent: 'space-between', padding: '6px 2px', borderTop: '1px solid var(--line)', fontSize: 13 }}>
+            <span className="sub">{w.date}</span>
+            <span>{w.kg} kg{w.body_fat ? ` · ${w.body_fat}%` : ''} <span className="sub">{w.source === 'manual' ? '手动' : '同步'}</span></span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function Ai() {
+  const [c, setC] = useState(null);
+  const [f, setF] = useState({ baseUrl: '', model: '', visionModel: '', apiKey: '' });
+  const [msg, setMsg] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => { api('/api/ai/config').then((r) => { setC(r); setF({ baseUrl: r.baseUrl, model: r.model, visionModel: r.visionModel, apiKey: '' }); }).catch(() => {}); }, []);
+  if (!c) return <div className="center">加载中…</div>;
+  const set = (k, v) => setF({ ...f, [k]: v });
+
+  const PRESETS = [
+    { t: 'Kimi（月之暗面）', u: 'https://api.moonshot.cn/v1', m: 'moonshot-v1-8k', v: 'moonshot-v1-8k-vision-preview' },
+    { t: 'DeepSeek', u: 'https://api.deepseek.com/v1', m: 'deepseek-chat', v: '' },
+    { t: '通义千问', u: 'https://dashscope.aliyuncs.com/compatible-mode/v1', m: 'qwen-plus', v: 'qwen-vl-plus' },
+    { t: '智谱 GLM', u: 'https://open.bigmodel.cn/api/paas/v4', m: 'glm-4-flash', v: 'glm-4v-flash' },
+    { t: 'OpenAI', u: 'https://api.openai.com/v1', m: 'gpt-4o-mini', v: 'gpt-4o-mini' },
+    { t: '硅基流动', u: 'https://api.siliconflow.cn/v1', m: 'Qwen/Qwen2.5-7B-Instruct', v: 'Qwen/Qwen2-VL-7B-Instruct' },
+  ];
+
+  const save = async () => {
+    setBusy(true); setMsg('');
+    try {
+      const body = { baseUrl: f.baseUrl, model: f.model, visionModel: f.visionModel };
+      if (f.apiKey) body.apiKey = f.apiKey;
+      await api('/api/ai/config', { method: 'PUT', body });
+      setC(await api('/api/ai/config'));
+      setF({ ...f, apiKey: '' });
+      setMsg('已保存');
+    } catch (e) { setMsg(e.message); }
+    setBusy(false);
+  };
+  const test = async () => {
+    setBusy(true); setMsg('');
+    try { const r = await api('/api/ai/test', { method: 'POST' }); setMsg('连通正常：' + r.reply); }
+    catch (e) { setMsg('失败：' + e.message); }
+    setBusy(false);
+  };
+
+  return (
+    <>
+      <div className="card">
+        <h3>服务商预设<small className="hint">{c.ready ? '已配置' : '未配置'}</small></h3>
+        <div className="methods" style={{ gridTemplateColumns: 'repeat(2, 1fr)' }}>
+          {PRESETS.map((x) => <button key={x.t} className="sm" style={{ padding: '10px 8px', fontSize: 13 }} onClick={() => setF({ ...f, baseUrl: x.u, model: x.m, visionModel: x.v })}>{x.t}</button>)}
+        </div>
+      </div>
+      <div className="card">
+        <div className="field"><label>接口地址</label><input value={f.baseUrl} onChange={(e) => set('baseUrl', e.target.value)} placeholder="https://api.moonshot.cn/v1" /></div>
+        <div className="field"><label>文本模型</label><input value={f.model} onChange={(e) => set('model', e.target.value)} placeholder="moonshot-v1-8k" /></div>
+        <div className="field"><label>视觉模型</label><input value={f.visionModel} onChange={(e) => set('visionModel', e.target.value)} placeholder="识图用，可留空" /></div>
+        <div className="field"><label>API Key</label><input type="password" value={f.apiKey} onChange={(e) => set('apiKey', e.target.value)} placeholder={c.hasKey ? '已保存，留空则不修改' : 'sk-...'} /></div>
+        {msg && <div className="sub" style={{ marginTop: 8 }}>{msg}</div>}
+        <div className="row" style={{ gap: 8, marginTop: 12 }}>
+          <button className="btn ghost sm grow" disabled={busy} onClick={test}>测试连通</button>
+          <button className="btn sm grow" disabled={busy} onClick={save}>保存</button>
+        </div>
+        <div className="sub" style={{ marginTop: 10 }}>Key 只存在 NAS 后端的数据库里，所有设备共用一套，不会下发到浏览器明文保存。</div>
+      </div>
+    </>
+  );
+}
+
+function Data({ user }) {
+  const [tokens, setTokens] = useState([]);
+  const [newTok, setNewTok] = useState('');
+  const [openReg, setOpenReg] = useState(true);
+  const [err, setErr] = useState('');
+
+  const load = () => api('/api/tokens').then(setTokens).catch((e) => setErr(e.message));
+  useEffect(() => {
+    load();
+    api('/api/me').then((m) => setOpenReg(m.registration_open)).catch(() => {});
+  }, []);
+
+  const create = async () => {
+    try { const r = await api('/api/tokens', { method: 'POST', body: { label: 'NAS AI' } }); setNewTok(r.token); load(); }
+    catch (e) { setErr(e.message); }
+  };
+  const revoke = async (t) => { if (!confirm('撤销这个令牌？')) return; await api('/api/tokens/' + t, { method: 'DELETE' }); load(); };
+  const toggleReg = async () => {
+    try { const r = await api('/api/users/openreg', { method: 'PUT', body: { open: !openReg } }); setOpenReg(r.open); }
+    catch (e) { setErr(e.message); }
+  };
+
+  const base = location.origin;
+  const curl = `curl -X POST ${base}/api/inbox/summary \\
+  -H "Authorization: Bearer 你的令牌" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "date": "2026-12-31",
+    "title": "今日总结",
+    "content": "## 饮食\\n今天摄入 1850 kcal，蛋白质达标。\\n\\n## 建议\\n- 晚餐补一份绿叶菜"
+  }'`;
+
+  return (
+    <>
+      <div className="card">
+        <h3>API 令牌<small className="hint">给 NAS 上的 AI 推送总结用</small></h3>
+        {err && <div className="err">{err}</div>}
+        {tokens.map((t) => (
+          <div className="row" key={t.token} style={{ justifyContent: 'space-between', padding: '8px 0', borderTop: '1px solid var(--line)' }}>
+            <div><div style={{ fontSize: 13 }}>{t.label}</div><div className="sub">{t.token} · {t.created_at?.slice(0, 10)}</div></div>
+            <button className="btn sm danger" onClick={() => revoke(t.token)}>撤销</button>
+          </div>
+        ))}
+        <button className="btn sm" style={{ marginTop: 10 }} onClick={create}>生成新令牌</button>
+        {newTok && (
+          <>
+            <div className="sub" style={{ marginTop: 10 }}>只显示这一次，请立刻复制保存：</div>
+            <div className="code-box" onClick={() => navigator.clipboard?.writeText(newTok)}>{newTok}</div>
+            <div className="sub">（点一下复制）</div>
+          </>
+        )}
+      </div>
+
+      <div className="card">
+        <h3>推送格式</h3>
+        <div className="sub">你的 NAS AI 或飞书机器人，用任意脚本发这个请求即可：</div>
+        <div className="code-box">{curl}</div>
+        <div className="sub">content 支持 Markdown（标题、列表、粗体、代码块、链接）。date 留空默认今天。</div>
+      </div>
+
+      {user.is_admin === true && (
+        <div className="card">
+          <h3>实例设置</h3>
+          <div className="row" style={{ justifyContent: 'space-between' }}>
+            <div><div style={{ fontSize: 14 }}>允许新用户注册</div><div className="sub">关掉后只有你注册的账号能进</div></div>
+            <button className={'btn sm ' + (openReg ? '' : 'ghost')} onClick={toggleReg}>{openReg ? '已开启' : '已关闭'}</button>
+          </div>
+        </div>
+      )}
+
+      <div className="card">
+        <h3>数据导出</h3>
+        <div className="row" style={{ gap: 8 }}>
+          <button className="btn sm ghost grow" onClick={() => window.open('/api/export/day?date=' + new Date().toISOString().slice(0, 10), '_blank')}>导出今日 JSON</button>
+          <button className="btn sm ghost grow" onClick={() => window.open('/api/stats?from=2000-01-01&to=2999-12-31', '_blank')}>导出全部统计</button>
+        </div>
+        <div className="sub" style={{ marginTop: 10 }}>完整备份直接拷贝 NAS 上的 data 目录即可（含数据库与照片）。</div>
+      </div>
+    </>
+  );
+}
