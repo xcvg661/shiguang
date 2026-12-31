@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { api, getToken, setToken } from './api.js';
+import { api, getToken, setToken, getServer, setServer, isNative } from './api.js';
+import { hcStatus, hcSync } from './health.js';
 import Home from './views/Home.jsx';
 import Add from './views/Add.jsx';
 import Stats from './views/Stats.jsx';
@@ -30,6 +31,21 @@ export default function App() {
     window.addEventListener('hashchange', on);
     return () => window.removeEventListener('hashchange', on);
   }, []);
+
+  // Android App：打开 / 回到前台时自动同步 Health Connect（已授权才读）
+  useEffect(() => {
+    if (!user || !isNative()) return;
+    let running = false;
+    const run = async () => {
+      if (running) return; running = true;
+      try { const st = await hcStatus(); if (st.status === 'available' && st.granted) await hcSync(); } catch { /* 静默 */ }
+      running = false;
+    };
+    run();
+    const onVis = () => { if (document.visibilityState === 'visible') run(); };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, [user]);
 
   const go = (k) => { location.hash = '#/' + k; };
 
@@ -62,13 +78,25 @@ function Login({ onOk }) {
   const [regOpen, setRegOpen] = useState(true);
   const [u, setU] = useState('');
   const [p, setP] = useState('');
+  const [srv, setSrv] = useState(getServer());
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const native = isNative();
 
-  useEffect(() => { fetch('/api/config').then((r) => r.json()).then((j) => setRegOpen(j.registration_open)).catch(() => {}); }, []);
+  useEffect(() => {
+    const base = native ? getServer() : '';
+    if (native && !base) return;
+    fetch(base + '/api/config').then((r) => r.json()).then((j) => setRegOpen(j.registration_open)).catch(() => {});
+  }, []);
 
   const submit = async () => {
-    setErr(''); setBusy(true);
+    setErr('');
+    if (native) {
+      const v = srv.trim();
+      if (!/^https?:\/\//.test(v)) { setErr('请先填 NAS 地址，如 http://192.168.1.10:8787'); return; }
+      setServer(v);
+    }
+    setBusy(true);
     try {
       const r = await api(`/api/${mode === 'login' ? 'login' : 'register'}`, { method: 'POST', body: { username: u.trim(), password: p } });
       setToken(r.token);
@@ -80,6 +108,9 @@ function Login({ onOk }) {
   return (
     <div className="app login">
       <div className="logo">食光<small>记下每餐，营养一目了然 · 数据在你自己的 NAS 上</small></div>
+      {native && (
+        <input placeholder="NAS 地址，如 http://192.168.1.10:8787" value={srv} onChange={(e) => setSrv(e.target.value)} inputMode="url" autoCapitalize="none" autoCorrect="off" />
+      )}
       <input placeholder="用户名" value={u} onChange={(e) => setU(e.target.value)} autoComplete="username" />
       <input placeholder="密码" type="password" value={p} onChange={(e) => setP(e.target.value)} autoComplete="current-password" onKeyDown={(e) => e.key === 'Enter' && submit()} />
       {err && <div className="err">{err}</div>}

@@ -1,6 +1,16 @@
-const TOKEN_KEY = '***';
+const TOKEN_KEY = 'sg_token';
+const SERVER_KEY = 'sg_server';
+
 export const getToken = () => localStorage.getItem(TOKEN_KEY) || '';
 export const setToken = (t) => (t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY));
+
+// 网页版留空 = 同源；Android App 里填 NAS 地址，如 http://192.168.1.10:8787
+export const getServer = () => localStorage.getItem(SERVER_KEY) || '';
+export const setServer = (s) => {
+  const v = (s || '').trim().replace(/\/+$/, '');
+  if (v) localStorage.setItem(SERVER_KEY, v); else localStorage.removeItem(SERVER_KEY);
+};
+export const isNative = () => !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
 
 export async function api(path, opts = {}) {
   const headers = { ...(opts.headers || {}) };
@@ -8,7 +18,7 @@ export async function api(path, opts = {}) {
   if (tok) headers.Authorization = 'Bearer ' + tok;
   let body = opts.body;
   if (body && typeof body !== 'string') { headers['Content-Type'] = 'application/json'; body = JSON.stringify(body); }
-  const r = await fetch(path, { ...opts, headers, body });
+  const r = await fetch(getServer() + path, { ...opts, headers, body });
   if (r.status === 401) { setToken(''); throw new Error('登录已过期，请重新登录'); }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);

@@ -146,7 +146,8 @@ async function api(req, res, p, u) {
     const profile = db.prepare('select * from profile where user_id=?').get(x.id);
     const w = db.prepare('select * from weights where user_id=? and date=?').get(x.id, date);
     const summary = db.prepare('select id,title,created_at from summaries where user_id=? and date=? order by id desc limit 1').get(x.id, date);
-    return send(res, 200, { date, entries, totals: totalsOf(x.id, date), profile, weight: w || null, summary: summary || null });
+    const activity = db.prepare('select * from activity where user_id=? and date=?').get(x.id, date) || null;
+    return send(res, 200, { date, entries, totals: totalsOf(x.id, date), profile, weight: w || null, summary: summary || null, activity });
   }
   if (p === '/api/entries' && M === 'POST') {
     const x = need();
@@ -310,6 +311,23 @@ async function api(req, res, p, u) {
       db.prepare(`insert into weights(user_id,date,kg,body_fat,source,updated_at) values(?,?,?,?,?,datetime('now'))
         on conflict(user_id,date) do update set kg=excluded.kg, body_fat=excluded.body_fat, source=excluded.source, updated_at=datetime('now')`)
         .run(x.id, date, n(b.kg), n(b.body_fat), b.source || 'manual');
+      return send(res, 200, { ok: 1 });
+    }
+  }
+
+  // ---------- 活动（Health Connect：步数 / 活动消耗） ----------
+  if (p === '/api/activity') {
+    const x = need();
+    if (M === 'GET') {
+      const days = Math.min(3650, Math.max(1, Number(u.searchParams.get('days') || 30)));
+      return send(res, 200, db.prepare('select * from activity where user_id=? and date >= date(?,?) order by date').all(x.id, todayStr(), `-${days} day`));
+    }
+    if (M === 'POST') {
+      const b = await readBody(req);
+      const date = validDate(b.date) ? b.date : todayStr();
+      db.prepare(`insert into activity(user_id,date,steps,active_kcal,updated_at) values(?,?,?,?,datetime('now'))
+        on conflict(user_id,date) do update set steps=coalesce(excluded.steps, activity.steps), active_kcal=coalesce(excluded.active_kcal, activity.active_kcal), updated_at=datetime('now')`)
+        .run(x.id, date, n(b.steps), n(b.active_kcal));
       return send(res, 200, { ok: 1 });
     }
   }

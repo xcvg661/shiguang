@@ -5,7 +5,7 @@
 - **记饮食**：AI 文字 / 拍照识别 / 食物库（1619 条《中国食物成分表》）/ 扫码（Open Food Facts）/ 手动 / 一键复用常吃
 - **AI 只出候选卡**，你确认后才写入；AI Key 存后端，所有设备共用一套
 - **营养分析**：今日热量环 + 蛋白/碳水/脂肪进度，7/14/30/90 天趋势图
-- **体重**：手动补录；Android App 版将支持 Health Connect 自动同步
+- **体重**：手动补录；Android App 从 Health Connect 自动同步体重 / 体脂 / 步数 / 活动消耗
 - **每日总结收件箱**：NAS 上的 AI / 飞书机器人 / n8n 一条 curl 即可把总结推进 App
 - 多账号、注册开关、个人 API 令牌、数据导出
 
@@ -36,6 +36,20 @@ docker compose up -d --build
 > 3. 把 `./data` 卷映射到 NAS 上想存数据的目录
 > 4. `docker compose up -d --build`，等容器起来后访问 `http://NAS_IP:8787` 验证能打开登录页
 > 5. 注册第一个账号，它会自动成为管理员
+
+## Android App（APK）
+
+到 [Releases](https://github.com/xcvg661/shiguang/releases/latest) 下载 `shiguang-v0.2.0.apk` 安装（Android 8.0+，需允许"安装未知来源应用"）。
+
+1. 首次打开：填 NAS 地址（局域网 `http://192.168.1.10:8787`，外网填 HTTPS 域名）→ 登录
+2. 设置 → 连接 → 授权 Health Connect → 立即同步
+3. 之后打开 App 或回到前台，会自动读取最近 30 天的 Health Connect 数据
+
+- 读取：体重、体脂、步数、活动消耗（体脂秤 / 手表写进 Health Connect 的数据）
+- 只读，不写回 Health Connect；不申请后台权限
+- 活动消耗会加到当日热量预算：目标 + 活动消耗 − 已摄入
+- Health Connect 在 Android 14+ 是系统内置；Android 9–13 需先安装 Health Connect
+- 网页版和 APK 共用同一个后端与账号，数据实时一致
 
 ## AI 配置
 

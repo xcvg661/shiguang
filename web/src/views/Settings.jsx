@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { api, setToken } from '../api.js';
+import { api, setToken, getServer, setServer, isNative } from '../api.js';
+import { hcStatus, hcRequest, hcSync, hcLast } from '../health.js';
 
 const GOALS = [['lose', '减脂'], ['maintain', '保持'], ['gain', '增肌']];
 const ACTS = [[1.2, '久坐少动'], [1.375, '轻度活动'], [1.55, '中度活动'], [1.725, '高强度'], [1.9, '专业训练']];
@@ -9,13 +10,14 @@ export default function Settings({ user, onLogout }) {
   return (
     <div>
       <div className="seg" style={{ marginBottom: 12 }}>
-        {[['me', '我的档案'], ['ai', 'AI 服务'], ['data', '数据与接入']].map(([k, t]) => (
+        {[['me', '我的档案'], ['ai', 'AI 服务'], ['data', '数据与接入'], ['conn', '连接']].map(([k, t]) => (
           <button key={k} className={k === tab ? 'on' : ''} onClick={() => setTab(k)}>{t}</button>
         ))}
       </div>
       {tab === 'me' && <Profile />}
       {tab === 'ai' && <Ai />}
       {tab === 'data' && <Data user={user} />}
+      {tab === 'conn' && <Connect />}
       <div className="card">
         <div className="row" style={{ justifyContent: 'space-between' }}>
           <div><b>{user.username}</b>{user.is_admin ? <span className="sub"> · 管理员</span> : ''}</div>
@@ -253,6 +255,76 @@ function Data({ user }) {
           <button className="btn sm ghost grow" onClick={() => window.open('/api/stats?from=2000-01-01&to=2999-12-31', '_blank')}>导出全部统计</button>
         </div>
         <div className="sub" style={{ marginTop: 10 }}>完整备份直接拷贝 NAS 上的 data 目录即可（含数据库与照片）。</div>
+      </div>
+    </>
+  );
+}
+
+function Connect() {
+  const native = isNative();
+  const [srv, setSrv] = useState(getServer());
+  const [st, setSt] = useState(null);
+  const [msg, setMsg] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [last, setLast] = useState(hcLast());
+
+  useEffect(() => { if (native) hcStatus().then(setSt).catch(() => {}); }, []);
+
+  const auth = async () => {
+    setBusy(true); setMsg('');
+    try {
+      const r = await hcRequest();
+      setMsg(r.granted ? '已授权' : '部分权限未授予，可以再点一次授权');
+      setSt(await hcStatus());
+    } catch (e) { setMsg(String((e && e.message) || e)); }
+    setBusy(false);
+  };
+
+  const sync = async () => {
+    setBusy(true); setMsg('');
+    try {
+      const r = await hcSync();
+      setMsg(`同步完成：体重 ${r.weights} 条 · 体脂 ${r.bodyFat} 条 · 步数 ${r.steps} 天 · 活动消耗 ${r.calories} 天`);
+      setLast(hcLast());
+    } catch (e) { setMsg(String((e && e.message) || e)); }
+    setBusy(false);
+  };
+
+  const label = { available: '可用', update: '需要更新 Health Connect', missing: '未安装 Health Connect', unsupported: '系统不支持', web: '网页版不支持', error: '检测失败' };
+
+  return (
+    <>
+      {native && (
+        <div className="card">
+          <h3>服务器地址</h3>
+          <div className="row" style={{ gap: 8 }}>
+            <input value={srv} onChange={(e) => setSrv(e.target.value)} placeholder="http://192.168.1.10:8787" inputMode="url" autoCapitalize="none"
+              style={{ flex: 1, padding: '9px 12px', borderRadius: 10, border: '1px solid var(--line)' }} />
+            <button className="btn sm" onClick={() => { setServer(srv); setMsg('地址已保存，重新打开 App 生效'); }}>保存</button>
+          </div>
+          <div className="sub" style={{ marginTop: 8 }}>局域网填 http://NAS的IP:8787；外网填你的 HTTPS 域名。</div>
+        </div>
+      )}
+
+      <div className="card">
+        <h3>Health Connect<small className="hint">Android App</small></h3>
+        {!native ? (
+          <div className="sub">Health Connect 自动同步（体重 / 体脂 / 步数 / 活动消耗）只在 Android App 里可用。安装 APK 后：设置 → 连接 → 授权 Health Connect。</div>
+        ) : (
+          <>
+            <div className="sub">状态：{st ? (label[st.status] || st.status) : '检测中…'}</div>
+            {st && st.read && (
+              <div className="sub">已授权：{[['weight', '体重'], ['bodyFat', '体脂'], ['steps', '步数'], ['calories', '活动消耗']].filter(([k]) => st.read[k]).map(([, t]) => t).join('、') || '无'}</div>
+            )}
+            {msg && <div className="sub" style={{ marginTop: 6 }}>{msg}</div>}
+            {last && <div className="sub" style={{ marginTop: 6 }}>上次同步：{new Date(last.at).toLocaleString()} · 体重 {last.weights} 条 · 步数 {last.steps} 天</div>}
+            <div className="row" style={{ gap: 8, marginTop: 12 }}>
+              <button className="btn ghost sm grow" disabled={busy} onClick={auth}>授权 Health Connect</button>
+              <button className="btn sm grow" disabled={busy} onClick={sync}>立即同步</button>
+            </div>
+            <div className="sub" style={{ marginTop: 10 }}>打开 App 或回到前台时自动读取最近 30 天数据；只读，不写回 Health Connect。</div>
+          </>
+        )}
       </div>
     </>
   );

@@ -25,8 +25,10 @@ export default function Home({ go }) {
   const p = day?.profile || {};
   const t = day?.totals || { kcal: 0, protein: 0, carb: 0, fat: 0 };
   const target = p.kcal_target || 2000;
-  const remain = target - t.kcal;
-  const pct = Math.min(1, t.kcal / target);
+  const bonus = day?.activity?.active_kcal || 0;
+  const budget = target + bonus;
+  const remain = budget - t.kcal;
+  const pct = Math.min(1, t.kcal / budget);
   const days = [-3, -2, -1, 0, 1, 2, 3].map((i) => addDays(todayLocal(), i));
 
   return (
@@ -59,11 +61,18 @@ export default function Home({ go }) {
           <span style={{ fontSize: 20 }}>⚖️</span>
           <div>
             <div style={{ fontSize: 14 }}>{day?.weight ? `${day.weight.kg} kg` : '今日体重未记录'}{day?.weight?.body_fat ? ` · 体脂 ${day.weight.body_fat}%` : ''}</div>
-            <div className="sub">目标 {p.kcal_target || '—'} kcal · {p.goal === 'lose' ? '减脂' : p.goal === 'gain' ? '增肌' : '保持'}</div>
+            <div className="sub">目标 {p.kcal_target || '—'}{bonus ? ` + 活动 ${bonus}` : ''} kcal · {p.goal === 'lose' ? '减脂' : p.goal === 'gain' ? '增肌' : '保持'}</div>
           </div>
         </div>
         <button className="btn sm ghost" onClick={() => go('settings')}>记录</button>
       </div>
+
+      {day?.activity && (day.activity.steps != null || day.activity.active_kcal != null) && (
+        <div className="card row" style={{ justifyContent: 'space-between', padding: '10px 16px' }}>
+          <span style={{ fontSize: 14 }}>🚶 {day.activity.steps != null ? `${day.activity.steps} 步` : '—'} · 🔥 活动消耗 {day.activity.active_kcal ?? 0} kcal</span>
+          <span className="sub">Health Connect</span>
+        </div>
+      )}
 
       {day?.summary && (
         <div className="card row" style={{ cursor: 'pointer', justifyContent: 'space-between' }} onClick={() => go('notes')}>

@@ -74,6 +74,14 @@ create table if not exists weights (
   updated_at text default (datetime('now')),
   primary key(user_id, date)
 );
+create table if not exists activity (
+  user_id integer not null,
+  date text not null,
+  steps integer,
+  active_kcal integer,
+  updated_at text default (datetime('now')),
+  primary key(user_id, date)
+);
 create table if not exists summaries (
   id integer primary key autoincrement,
   user_id integer not null,
