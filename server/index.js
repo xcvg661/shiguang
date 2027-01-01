@@ -5,7 +5,16 @@ import crypto from 'node:crypto';
 import { db, UPLOAD_DIR, getSetting, setSetting } from './db.js';
 import { createUser, verifyUser, createSession, sessionUser, dropSession, tokenUser, newToken, hashPw } from './auth.js';
 import { recognize, aiTest, listModels } from './ai.js';
+import { handleMcpHttp } from './mcp.js';
 import { bootstrapMode, latestReleaseInfo, prepareUpdate, confirmIfTrying, lastFailure, scheduleSwitchExit } from './selfupdate.mjs';
+
+function mcpAuthenticate(req) {
+  const h = req.headers.authorization || '';
+  let tok = h.startsWith('Bearer ') ? h.slice(7).trim() : '';
+  if (!tok) tok = String(req.headers['x-api-key'] || '').trim();
+  if (!tok) return null;
+  return tokenUser(tok) || sessionUser(tok);
+}
 
 // 版本比较：a 比 b 新返回 1
 function cmpVer(a, b) {
@@ -77,10 +86,11 @@ const server = http.createServer(async (req, res) => {
   const u = new URL(req.url, 'http://x');
   const p = u.pathname;
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Api-Key, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   if (req.method === 'OPTIONS') return send(res, 204, '');
   try {
+    if (p === '/mcp' || p === '/mcp/') return await handleMcpHttp(req, res, readBody, mcpAuthenticate);
     if (p.startsWith('/uploads/')) return serveFile(res, path.join(UPLOAD_DIR, path.basename(p)), true);
     if (!p.startsWith('/api/')) return serveStatic(res, p);
     return await api(req, res, p, u);
@@ -374,21 +384,22 @@ async function api(req, res, p, u) {
     return send(res, 200, { series: out, updatedAt: updated });
   }
 
-  // ---------- 个人 API 令牌 ----------
+  // ---------- 个人访问令牌（长期有效，供 MCP / 脚本调用） ----------
   if (p === '/api/tokens') {
     const x = need();
-    if (M === 'GET') return send(res, 200, db.prepare('select token,label,created_at from api_tokens where user_id=?').all(x.id).map((t) => ({ ...t, token: t.token.slice(0, 6) + '…' + t.token.slice(-4) })));
+    if (M === 'GET') return send(res, 200, db.prepare('select rowid as id, token, label, created_at from api_tokens where user_id=? order by rowid desc').all(x.id).map((t) => ({ id: t.id, label: t.label, token: t.token.slice(0, 6) + '…' + t.token.slice(-4), created_at: t.created_at })));
     if (M === 'POST') {
       const b = await readBody(req);
       const t = newToken();
-      db.prepare('insert into api_tokens(token,user_id,label) values(?,?,?)').run(t, x.id, String(b.label || '默认').slice(0, 30));
-      return send(res, 200, { token: t });
+      const label = String(b.label || '默认').slice(0, 30);
+      const r = db.prepare('insert into api_tokens(token,user_id,label) values(?,?,?)').run(t, x.id, label);
+      return send(res, 200, { id: Number(r.lastInsertRowid), token: t });
     }
   }
-  m = p.match(/^\/api\/tokens\/([0-9a-f]+)$/);
+  m = p.match(/^\/api\/tokens\/(\d+)$/);
   if (m && M === 'DELETE') {
     const x = need();
-    db.prepare('delete from api_tokens where token=? and user_id=?').run(m[1], x.id);
+    db.prepare('delete from api_tokens where rowid=? and user_id=?').run(+m[1], x.id);
     return send(res, 200, { ok: 1 });
   }
 

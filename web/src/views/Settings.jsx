@@ -312,8 +312,12 @@ function Ai() {
 function Data({ user }) {
   const [tokens, setTokens] = useState([]);
   const [newTok, setNewTok] = useState('');
+  const [label, setLabel] = useState('');
   const [openReg, setOpenReg] = useState(true);
   const [err, setErr] = useState('');
+  const [mcpCfg, setMcpCfg] = useState('');
+  const [copied, setCopied] = useState(false);
+  const setMsgCopy = () => { setCopied(true); setTimeout(() => setCopied(false), 1500); };
 
   const load = () => api('/api/tokens').then(setTokens).catch((e) => setErr(e.message));
   useEffect(() => {
@@ -321,11 +325,27 @@ function Data({ user }) {
     api('/api/me').then((m) => setOpenReg(m.registration_open)).catch(() => {});
   }, []);
 
-  const create = async () => {
-    try { const r = await api('/api/tokens', { method: 'POST', body: { label: 'NAS AI' } }); setNewTok(r.token); load(); }
-    catch (e) { setErr(e.message); }
+  const create = async (lbl) => {
+    try {
+      const r = await api('/api/tokens', { method: 'POST', body: { label: lbl || label.trim() || '个人访问令牌' } });
+      setNewTok(r.token); setLabel(''); load();
+      return r.token;
+    } catch (e) { setErr(e.message); return ''; }
   };
-  const revoke = async (t) => { if (!confirm('撤销这个令牌？')) return; await api('/api/tokens/' + t, { method: 'DELETE' }); load(); };
+  const genMcpConfig = async () => {
+    const t = await create('MCP客户端');
+    if (!t) return;
+    const url = `${base}/mcp`;
+    const cfg = JSON.stringify({ mcpServers: { shiguang: { type: 'http', url, headers: { Authorization: `Bearer ${t}` } } } }, null, 2);
+    setMcpCfg(cfg);
+  };
+  const revoke = async (t) => {
+    if (!confirm('撤销这个令牌？使用它的客户端（如 MCP）将立即无法访问。')) return;
+    try {
+      await api('/api/tokens/' + (t.id ?? t.token), { method: 'DELETE' });
+      setMcpCfg(''); load();
+    } catch (e) { setErr(e.message); }
+  };
   const toggleReg = async () => {
     try { const r = await api('/api/users/openreg', { method: 'PUT', body: { open: !openReg } }); setOpenReg(r.open); }
     catch (e) { setErr(e.message); }
@@ -344,29 +364,52 @@ function Data({ user }) {
   return (
     <>
       <div className="card">
-        <h3>API 令牌<small className="hint">给 NAS 上的 AI 推送总结用</small></h3>
+        <h3>MCP 服务（供 AI 客户端直接调用）<small className="hint">Streamable HTTP</small></h3>
+        <div className="sub">MCP 地址（支持 Claude Code、Cursor、Cherry Studio、LM Studio 等支持 Streamable HTTP 的客户端）：</div>
+        <div className="code-box" onClick={() => navigator.clipboard?.writeText(`${base}/mcp`)}>{`${base}/mcp`}</div>
+        <div className="sub">点上面地址可复制。手机上用的话，把地址换成你手机能访问的地址（如域名 https://你的域名/mcp）。</div>
+        <button className="btn sm" style={{ marginTop: 10 }} onClick={genMcpConfig}>一键生成 MCP 配置（含新令牌）</button>
+        {mcpCfg && (
+          <>
+            <div className="sub" style={{ marginTop: 8 }}>复制下面整段配置，粘贴到支持 mcpServers 的客户端配置文件里（<b>含令牌，等同于密码，请妥善保管</b>）：</div>
+            <div className="code-box" onClick={() => { navigator.clipboard?.writeText(mcpCfg); setMsgCopy(); }}>{mcpCfg}</div>
+            <div className="row" style={{ gap: 8 }}>
+              <button className="btn sm ghost" onClick={() => navigator.clipboard?.writeText(mcpCfg)}>复制配置</button>
+              {copied && <span className="sub" style={{ alignSelf: 'center', color: 'var(--green)' }}>已复制</span>}
+            </div>
+          </>
+        )}
+        <div className="sub" style={{ marginTop: 10 }}>
+          AI 可直接调用的 9 个工具：查某天/近段营养与目标对比、搜食物库、查体重、查 Health Connect 健康指标（睡眠/HRV/心率等）、查历史总结、查个人目标、记录一条饮食、推送一条总结。无时间限制，撤销对应令牌即失效。
+        </div>
+      </div>
+
+      <div className="card">
+        <h3>个人访问令牌<small className="hint">长期有效 · MCP 与脚本通用</small></h3>
         {err && <div className="err">{err}</div>}
         {tokens.map((t) => (
-          <div className="row" key={t.token} style={{ justifyContent: 'space-between', padding: '8px 0', borderTop: '1px solid var(--line)' }}>
-            <div><div style={{ fontSize: 13 }}>{t.label}</div><div className="sub">{t.token} · {t.created_at?.slice(0, 10)}</div></div>
-            <button className="btn sm danger" onClick={() => revoke(t.token)}>撤销</button>
+          <div className="row" key={t.id || t.token} style={{ justifyContent: 'space-between', padding: '8px 0', borderTop: '1px solid var(--line)' }}>
+            <div><div style={{ fontSize: 13 }}>{t.label}</div><div className="sub">{t.token} · {String(t.created_at || '').slice(0, 10)}</div></div>
+            <button className="btn sm danger" onClick={() => revoke(t)}>撤销</button>
           </div>
         ))}
-        <button className="btn sm" style={{ marginTop: 10 }} onClick={create}>生成新令牌</button>
+        <div className="row" style={{ gap: 8, marginTop: 10 }}>
+          <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="用途备注（如：Claude、NAS AI）" style={{ flex: 1, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--line)', fontSize: 13 }} />
+          <button className="btn sm" disabled={false} onClick={() => create()}>生成新令牌</button>
+        </div>
         {newTok && (
           <>
-            <div className="sub" style={{ marginTop: 10 }}>只显示这一次，请立刻复制保存：</div>
-            <div className="code-box" onClick={() => navigator.clipboard?.writeText(newTok)}>{newTok}</div>
-            <div className="sub">（点一下复制）</div>
+            <div className="sub" style={{ marginTop: 10 }}>新令牌（只显示这一次，请立刻复制保存）：</div>
+            <div className="code-box" onClick={() => { navigator.clipboard?.writeText(newTok); setMsgCopy(); }}>{newTok}</div>
           </>
         )}
       </div>
 
       <div className="card">
-        <h3>推送格式</h3>
-        <div className="sub">你的 NAS AI 或飞书机器人，用任意脚本发这个请求即可：</div>
+        <h3>脚本推送格式</h3>
+        <div className="sub">你的 NAS AI 或飞书机器人，用个人访问令牌一条 curl 即可推送：</div>
         <div className="code-box">{curl}</div>
-        <div className="sub">content 支持 Markdown（标题、列表、粗体、代码块、链接）。date 留空默认今天。</div>
+        <div className="sub">content 支持 Markdown。date 与 category（如 工作/健康/日报）留空会自动处理。</div>
       </div>
 
       {user.is_admin === true && (

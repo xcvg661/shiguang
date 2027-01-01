@@ -114,9 +114,31 @@ curl -X POST http://NAS地址:8787/api/inbox/summary \
 
 App 内 设置 → AI 服务：内置 Kimi / DeepSeek / 通义 / 智谱 / OpenAI / 硅基流动 预设，任何 OpenAI 兼容接口都可以。填 Base URL + Key 后，可点「拉取模型列表」从服务商直接拉取模型，在下拉框里选文本模型和视觉模型（也可手填），再点"测试连通"。接口地址兼容只填根域名、带 `/v1` 或直接粘贴 `.../chat/completions` 完整地址。
 
+## MCP 与个人访问令牌（供 AI 客户端直接调用数据）
+
+设置 → **数据与接入**：
+
+- **个人访问令牌**：长期有效（可设用途备注），与 MCP 和普通 HTTP API 通用。撤销后立即失效。
+- **MCP 地址**：`http(s)://你的地址/mcp`（Streamable HTTP，无状态）。点「**一键生成 MCP 配置（含新令牌）**」可直接复制带令牌的 `mcpServers` 配置，粘到 Claude Code / Cursor / Cherry Studio / LM Studio 等客户端。
+- 手动配置示例：
+
+```json
+{
+  "mcpServers": {
+    "shiguang": {
+      "type": "http",
+      "url": "https://你的域名/mcp",
+      "headers": { "Authorization": "Bearer 你的个人访问令牌" }
+    }
+  }
+}
+```
+
+提供的 9 个工具：`get_day`（某天营养与目标）、`get_nutrition_range`（近段营养与均值）、`search_foods`（食物库）、`get_weights`（体重体脂）、`get_health_metrics`（Health Connect 睡眠/HRV/心率/血氧等）、`get_summaries`（历史总结正文）、`get_profile`（档案与目标）、`log_food`（记录饮食）、`push_summary`（推送分类总结）。
+
 ## 每日总结推送
 
-App 内 设置 → 数据与接入 → 生成 API 令牌，然后：
+也可以走 MCP 的 `push_summary` 工具，或传统 HTTP：App 内 设置 → 数据与接入 → 生成个人访问令牌，然后：
 
 ```bash
 curl -X POST http://NAS地址:8787/api/inbox/summary \
