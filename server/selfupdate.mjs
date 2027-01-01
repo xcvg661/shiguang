@@ -14,7 +14,6 @@ import { db, DATA_DIR } from './db.js';
 export const VER_DIR = path.join(DATA_DIR, 'versions');
 export const TRYING_FILE = path.join(VER_DIR, 'trying.json');
 const SWITCH_EXIT_CODE = 75;
-const BASE_URL = () => (process.env.UPDATE_BASE_URL || 'https://github.com/xcvg661/shiguang').replace(/\/+$/, '');
 
 export function cmpVer(a, b) {
   const pa = String(a || '0').replace(/^v/, '').split('.').map((x) => parseInt(x, 10) || 0);
@@ -38,19 +37,67 @@ export function lastFailure() {
   } catch { return null; }
 }
 
-async function fetchBuffer(url, timeoutMs = 60000) {
-  const r = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(timeoutMs) });
-  if (!r.ok) throw new Error(`下载失败 HTTP ${r.status}：${url}`);
-  return Buffer.from(await r.arrayBuffer());
+// 多下载源：直连 GitHub + 公开加速镜像，自动切换（本机 NAS 到 github.com 偶发连接失败）
+const PROXIES = (process.env.UPDATE_MIRRORS !== undefined
+  ? process.env.UPDATE_MIRRORS.split(',').map((s) => s.trim()).filter(Boolean)
+  : ['https://gh-proxy.com/', 'https://gh-proxy.net/', 'https://ghfast.top/']);
+const GH_BASE = 'https://github.com/xcvg661/shiguang';
+let lastGoodIdx = 0; // 记住上次成功的源，下次优先用（内存里，重启后重置）
+
+function fullUrl(prefix, path) {
+  if (process.env.UPDATE_LOCAL_BASE) return process.env.UPDATE_LOCAL_BASE.replace(/\/+$/, '') + path; // 本地测试用
+  const p = path.replace(/^\/+/, '');
+  return prefix ? prefix.replace(/\/+$/, '') + '/' + GH_BASE.replace(/^https?:\/\//, '') + '/' + p : GH_BASE + '/' + p;
 }
 
-export async function latestReleaseTag() {
-  const latestUrl = process.env.UPDATE_LATEST_URL || `${BASE_URL()}/releases/latest`;
-  const r = await fetch(latestUrl, { redirect: 'manual', signal: AbortSignal.timeout(12000) });
-  const loc = r.headers.get('location') || '';
-  const m = /\/tag\/([^/?#]+)/.exec(loc);
-  if (!m) throw new Error('无法访问 GitHub 查询最新版本，请检查 NAS 网络');
-  return m[1];
+function prefixes() {
+  if (process.env.UPDATE_LOCAL_BASE) return [''];
+  if (process.env.UPDATE_SKIP_DIRECT === '1') return [...PROXIES];
+  // 上次成功的放最前，其后是直连，再是其余镜像
+  const list = ['', ...PROXIES];
+  if (lastGoodIdx > 0 && lastGoodIdx < list.length) list.unshift(list.splice(lastGoodIdx, 1)[0]);
+  return list;
+}
+
+async function fetchBufferMulti(path, timeoutMs = 20000) {
+  const list = prefixes();
+  let lastErr = '';
+  for (let i = 0; i < list.length; i++) {
+    const url = fullUrl(list[i], path);
+    try {
+      const r = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(timeoutMs) });
+      if (!r.ok) { lastErr = `${url.slice(0, 60)} HTTP ${r.status}`; continue; }
+      const buf = Buffer.from(await r.arrayBuffer());
+      lastGoodIdx = list[i] ? (1 + PROXIES.indexOf(list[i])) : 0;
+      return { buf, via: list[i] || 'direct' };
+    } catch (e) {
+      lastErr = `${url.slice(0, 60)} ${e.message}${e.cause?.code ? '(' + e.cause.code + ')' : ''}`;
+    }
+  }
+  throw new Error('所有下载源都失败了（最后错误：' + lastErr + '）');
+}
+
+export async function latestReleaseInfo() {
+  // 优先读固定名字的版本文件（每次发版 CI 上传）
+  try {
+    const { buf, via } = await fetchBufferMulti('releases/latest/download/server-version.json', 15000);
+    const j = JSON.parse(buf.toString('utf8'));
+    if (j && j.tag && j.file && j.sha256) return { ...j, via };
+  } catch { /* 老版本 Release 没有该文件则走回退 */ }
+  // 回退：直连 latest 跳转取 tag，再从 tag 目录拿 SHA256SUMS.txt
+  const tagUrl = GH_BASE + '/releases/latest';
+  try {
+    const r = await fetch(tagUrl, { redirect: 'manual', signal: AbortSignal.timeout(12000) });
+    const m = /\/tag\/([^/?#]+)/.exec(r.headers.get('location') || '');
+    if (m) {
+      const tag = m[1];
+      const ver = tag.replace(/^v/, '');
+      const { buf } = await fetchBufferMulti(`releases/download/${tag}/SHA256SUMS.txt`, 20000);
+      const line = buf.toString('utf8').split(/\r?\n/).find((l) => l.includes(`shiguang-server-${ver}.tar.gz`));
+      if (line) return { tag, version: ver, file: `shiguang-server-${ver}.tar.gz`, sha256: line.trim().split(/\s+/)[0], via: 'fallback' };
+    }
+  } catch { /* 走错误 */ }
+  throw new Error('查询最新版本失败：GitHub 与各镜像源均无法连接，请检查 NAS 网络');
 }
 
 // 极简 tar 解析（支持普通文件、目录、GNU longname、PAX 扩展头），拒绝软链接与越界路径
@@ -113,19 +160,27 @@ export async function prepareUpdate(targetVersion) {
     if (!bootstrapMode()) throw new Error('当前未运行在自更新入口（bootstrap）下，请在 NAS 上更新容器后使用');
     fs.mkdirSync(VER_DIR, { recursive: true });
 
-    const tag = targetVersion
-      ? (String(targetVersion).startsWith('v') ? String(targetVersion) : 'v' + targetVersion)
-      : await latestReleaseTag();
-    const ver = tag.replace(/^v/, '');
-    const assetName = `shiguang-server-${ver}.tar.gz`;
-    const dlBase = process.env.UPDATE_DL_BASE || `${BASE_URL()}/releases/download/${tag}`;
+    const info = targetVersion
+      ? (() => {
+          const tag = String(targetVersion).startsWith('v') ? String(targetVersion) : 'v' + targetVersion;
+          const ver = tag.replace(/^v/, '');
+          return { tag, version: ver, file: `shiguang-server-${ver}.tar.gz`, sha256: '' };
+        })()
+      : await latestReleaseInfo();
+    const tag = info.tag;
+    const ver = info.version || tag.replace(/^v/, '');
+    const assetName = info.file || `shiguang-server-${ver}.tar.gz`;
+    let sha = info.sha256 || '';
 
-    const shaTxt = (await fetchBuffer(`${dlBase}/SHA256SUMS.txt`, 30000)).toString('utf8');
-    const line = shaTxt.split(/\r?\n/).find((l) => l.trim().endsWith(assetName));
-    const sha = line ? line.trim().split(/\s+/)[0] : '';
-    if (!sha || sha.length !== 64) throw new Error(`SHA256SUMS 里没有 ${assetName} 的校验值`);
+    // 指定版本更新时拿 SHA256SUMS.txt 校验
+    if (!sha) {
+      const { buf } = await fetchBufferMulti(`releases/download/${tag}/SHA256SUMS.txt`, 20000);
+      const line = buf.toString('utf8').split(/\r?\n/).find((l) => l.trim().endsWith(assetName));
+      sha = line ? line.trim().split(/\s+/)[0] : '';
+      if (!sha || sha.length !== 64) throw new Error(`SHA256SUMS 里没有 ${assetName} 的校验值`);
+    }
 
-    const tgz = await fetchBuffer(`${dlBase}/${assetName}`, 120000);
+    const { buf: tgz, via } = await fetchBufferMulti(`releases/download/${tag}/${assetName}`, 90000);
     const actual = crypto.createHash('sha256').update(tgz).digest('hex');
     if (actual.toLowerCase() !== sha.toLowerCase()) throw new Error('压缩包 SHA-256 校验不符，已中止（未做任何改动）');
 

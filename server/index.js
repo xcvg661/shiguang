@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import { db, UPLOAD_DIR, getSetting, setSetting } from './db.js';
 import { createUser, verifyUser, createSession, sessionUser, dropSession, tokenUser, newToken, hashPw } from './auth.js';
 import { recognize, aiTest, listModels } from './ai.js';
-import { bootstrapMode, latestReleaseTag, prepareUpdate, confirmIfTrying, lastFailure, scheduleSwitchExit } from './selfupdate.mjs';
+import { bootstrapMode, latestReleaseInfo, prepareUpdate, confirmIfTrying, lastFailure, scheduleSwitchExit } from './selfupdate.mjs';
 
 // 版本比较：a 比 b 新返回 1
 function cmpVer(a, b) {
@@ -440,16 +440,17 @@ async function api(req, res, p, u) {
   }
   if (p === '/api/system/check' && M === 'POST') {
     need();
-    let tag = '';
-    try { tag = await latestReleaseTag(); }
-    catch { return send(res, 200, { error: '无法访问 GitHub 查询最新版本，请检查 NAS 网络' }); }
-    const latest = tag.replace(/^v/, '');
+    let info = null;
+    try { info = await latestReleaseInfo(); }
+    catch (e) { return send(res, 200, { error: String(e.message || e) }); }
+    const latest = (info.version || info.tag || '').replace(/^v/, '');
     const cur = (process.env.APP_VERSION || 'dev').replace(/^v/, '');
     return send(res, 200, {
       current: cur,
       latest,
       hasUpdate: cmpVer(latest, cur) > 0,
       canSelfUpdate: bootstrapMode(),
+      via: info.via || '',
     });
   }
   if (p === '/api/system/update' && M === 'POST') {

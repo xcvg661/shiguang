@@ -34,19 +34,18 @@ jobs:
           set -e
           VER="${TAG_NAME#v}"
           PKG="shiguang-server-${VER}.tar.gz"
-          # 只打包 server/ 与 web/dist（不含 data、不含 docker.sock 任何相关内容）
           tar -czf "$PKG" --exclude='.DS_Store' server web/dist
-          sha256sum "$PKG" > SHA256SUMS.txt
-          cp SHA256SUMS.txt "SHA256SUMS-${VER}.txt"
+          SHA=$(sha256sum "$PKG" | cut -d' ' -f1)
+          echo "$SHA  $PKG" > SHA256SUMS.txt
+          printf '{"tag":"%s","version":"%s","file":"%s","sha256":"%s"}\n' "$TAG_NAME" "$VER" "$PKG" "$SHA" > server-version.json
           echo "pkg=$PKG" >> "$GITHUB_OUTPUT"
-          ls -lh "$PKG" SHA256SUMS.txt
+          ls -lh "$PKG" SHA256SUMS.txt server-version.json
       - name: Upload to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
-          VER2: ${{ steps.pack.outputs.pkg }}
         run: |
           set -e
           gh release view "$TAG_NAME" >/dev/null 2>&1 || gh release create "$TAG_NAME" --title "食光 ${TAG_NAME}" --generate-notes
-          gh release upload "$TAG_NAME" "${{ steps.pack.outputs.pkg }}" SHA256SUMS.txt --clobber
+          gh release upload "$TAG_NAME" "${{ steps.pack.outputs.pkg }}" SHA256SUMS.txt server-version.json --clobber
           gh release view "$TAG_NAME" --json assets --jq '.assets[].name'
