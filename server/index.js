@@ -4,7 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { db, UPLOAD_DIR, getSetting, setSetting } from './db.js';
 import { createUser, verifyUser, createSession, sessionUser, dropSession, tokenUser, newToken, hashPw } from './auth.js';
-import { recognize, aiTest } from './ai.js';
+import { recognize, aiTest, listModels } from './ai.js';
 import { bootstrapMode, latestReleaseTag, prepareUpdate, confirmIfTrying, lastFailure, scheduleSwitchExit } from './selfupdate.mjs';
 
 // 版本比较：a 比 b 新返回 1
@@ -279,6 +279,12 @@ async function api(req, res, p, u) {
   if (p === '/api/ai/test' && M === 'POST') {
     need(); if (!user.is_admin) throw new Error('需要管理员');
     return send(res, 200, { reply: await aiTest() });
+  }
+  if (p === '/api/ai/models' && M === 'POST') {
+    need();
+    const b = await readBody(req).catch(() => ({}));
+    const models = await listModels({ baseUrl: b.baseUrl, apiKey: b.apiKey });
+    return send(res, 200, { models, count: models.length });
   }
 
   // ---------- 每日总结收件箱 ----------

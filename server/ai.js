@@ -14,17 +14,75 @@ export function aiReady() {
   return Boolean(c.baseUrl && c.apiKey && c.model);
 }
 
+// 兼容用户填写：根域名 / 带 /v1 / 直接粘了 .../chat/completions 或 .../models
+function normBase(base) {
+  return String(base || '').trim().replace(/\/+$/, '')
+    .replace(/\/chat\/completions$/i, '')
+    .replace(/\/models$/i, '');
+}
+
+function chatUrl(base) {
+  return normBase(base) + '/chat/completions';
+}
+
+export async function listModels({ baseUrl, apiKey } = {}) {
+  const saved = aiConfig();
+  const base = normBase(baseUrl !== undefined && baseUrl !== '' ? baseUrl : saved.baseUrl);
+  const key = String(apiKey || '').trim() || saved.apiKey;
+  if (!base) throw new Error('请先填写接口地址（Base URL）');
+  if (!key) throw new Error('请先填写 API Key');
+
+  const candidates = [base + '/models'];
+  if (!/\/v\d+/i.test(base)) candidates.push(base + '/v1/models');
+
+  let lastErr = '';
+  for (const url of candidates) {
+    try {
+      const r = await fetch(url, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },
+        signal: AbortSignal.timeout(20000),
+      });
+      if (!r.ok) {
+        lastErr = `${r.status} ${(await r.text()).slice(0, 200)}`;
+        continue;
+      }
+      const j = await r.json();
+      const raw = Array.isArray(j.data) ? j.data : (Array.isArray(j.models) ? j.models : []);
+      const ids = raw.map((m) => (typeof m === 'string' ? m : (m.id || m.name || ''))).filter(Boolean).map((s) => s.replace(/^models\//, ''));
+      if (ids.length) {
+        // 把明显非对话的排后面，方便挑选（不过滤掉，用户可选）
+        const rank = (s) => (/embed|tts|speech|whisper|bge-|rerank|image|embedding/i.test(s) ? 1 : 0);
+        return [...new Set(ids)].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+      }
+      lastErr = '接口返回的模型列表为空';
+    } catch (e) {
+      lastErr = e.message || String(e);
+    }
+  }
+  throw new Error('拉取模型失败：' + lastErr);
+}
+
 async function chat(cfg, messages, model) {
-  const url = cfg.baseUrl.replace(/\/+$/, '') + '/chat/completions';
-  const r = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.apiKey}` },
-    body: JSON.stringify({ model: model || cfg.model, messages, temperature: 0.2, max_tokens: 1500 }),
-    signal: AbortSignal.timeout(90000),
-  });
-  if (!r.ok) throw new Error(`AI 服务商返回 ${r.status}: ${(await r.text()).slice(0, 300)}`);
-  const j = await r.json();
-  return j.choices?.[0]?.message?.content || '';
+  const bases = [normBase(cfg.baseUrl)];
+  if (bases[0] && !/\/v\d+/i.test(bases[0])) bases.push(bases[0] + '/v1');
+  let lastErr = '';
+  for (const b of bases) {
+    const url = b + '/chat/completions';
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.apiKey}` },
+      body: JSON.stringify({ model: model || cfg.model, messages, temperature: 0.2, max_tokens: 1500 }),
+      signal: AbortSignal.timeout(90000),
+    });
+    if (r.ok) {
+      const j = await r.json();
+      return j.choices?.[0]?.message?.content || '';
+    }
+    lastErr = `AI 服务商返回 ${r.status}: ${(await r.text()).slice(0, 300)}`;
+    if (r.status !== 404) break;
+  }
+  throw new Error(lastErr);
 }
 
 const SYS = `你是饮食记录助手。把用户描述的一餐或几条食物转成 JSON 数组，每个元素：

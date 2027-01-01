@@ -71,7 +71,7 @@ docker compose up -d
 
 ## Android App（APK）
 
-到 [Releases](https://github.com/xcvg661/shiguang/releases/latest) 下载 `shiguang-v0.7.1.apk` 安装（Android 8.0+，需允许"安装未知来源应用"）。仓库为公开，下载不需要登录。
+到 [Releases](https://github.com/xcvg661/shiguang/releases/latest) 下载 `shiguang-v0.7.2.apk` 安装（Android 8.0+，需允许"安装未知来源应用"）。仓库为公开，下载不需要登录。
 
 ## 界面与功能说明
 
@@ -112,7 +112,7 @@ curl -X POST http://NAS地址:8787/api/inbox/summary \
 
 ## AI 配置
 
-App 内 设置 → AI 服务：内置 Kimi / DeepSeek / 通义 / 智谱 / OpenAI / 硅基流动 预设，任何 OpenAI 兼容接口都可以。填 Base URL + Key + 模型名，点"测试连通"。拍照识别需要填视觉模型（Kimi 用 `moonshot-v1-8k-vision-preview`）。
+App 内 设置 → AI 服务：内置 Kimi / DeepSeek / 通义 / 智谱 / OpenAI / 硅基流动 预设，任何 OpenAI 兼容接口都可以。填 Base URL + Key 后，可点「拉取模型列表」从服务商直接拉取模型，在下拉框里选文本模型和视觉模型（也可手填），再点"测试连通"。接口地址兼容只填根域名、带 `/v1` 或直接粘贴 `.../chat/completions` 完整地址。
 
 ## 每日总结推送
 

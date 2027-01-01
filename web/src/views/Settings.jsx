@@ -213,11 +213,28 @@ function Ai() {
   const [msg, setMsg] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+  const [models, setModels] = useState([]);
+  const [mBusy, setMBusy] = useState(false);
 
   const load = () => api('/api/ai/config').then((r) => { setC(r); setF({ baseUrl: r.baseUrl, model: r.model, visionModel: r.visionModel, apiKey: '' }); setErr(''); }).catch((e) => setErr(e.message));
   useEffect(() => { load(); }, []);
   if (!c) return <div className="card" style={{ textAlign: 'center' }}>{err ? <><div className="err">{err}</div><button className="btn sm" style={{ marginTop: 8 }} onClick={load}>重试</button></> : <span className="sub">加载中…</span>}</div>;
   const set = (k, v) => setF({ ...f, [k]: v });
+
+  const pullModels = async () => {
+    setMBusy(true); setMsg('');
+    try {
+      const r = await api('/api/ai/models', { method: 'POST', body: { baseUrl: f.baseUrl, apiKey: f.apiKey || undefined } });
+      setModels(r.models || []);
+      setMsg(`拉取到 ${r.count} 个模型：下面两个下拉框选一个即可，也可以直接在上面手填。`);
+      // 模型列表拿来后自动填一个看起来合适的文本模型（仅当当前为空时）
+      if (!f.model && r.models && r.models.length) {
+        const def = r.models.find((m) => !/embed|tts|bge-|rerank/i.test(m)) || r.models[0];
+        setF((prev) => ({ ...prev, model: def }));
+      }
+    } catch (e) { setMsg('拉取模型失败：' + e.message); }
+    setMBusy(false);
+  };
 
   const PRESETS = [
     { t: 'Kimi（月之暗面）', u: 'https://api.moonshot.cn/v1', m: 'moonshot-v1-8k', v: 'moonshot-v1-8k-vision-preview' },
@@ -259,7 +276,28 @@ function Ai() {
         <div className="field"><label>接口地址</label><input value={f.baseUrl} onChange={(e) => set('baseUrl', e.target.value)} placeholder="https://api.moonshot.cn/v1" /></div>
         <div className="field"><label>文本模型</label><input value={f.model} onChange={(e) => set('model', e.target.value)} placeholder="moonshot-v1-8k" /></div>
         <div className="field"><label>视觉模型</label><input value={f.visionModel} onChange={(e) => set('visionModel', e.target.value)} placeholder="识图用，可留空" /></div>
-        <div className="field"><label>API Key</label><input type="password" value={f.apiKey} onChange={(e) => set('apiKey', e.target.value)} placeholder={c.hasKey ? '已保存，留空则不修改' : 'sk-...'} /></div>
+        <div className="field"><label>API Key</label><input type="password" value={f.apiKey} onChange={(e) => set('apiKey', e.target.value)} placeholder={c.hasKey ? '已保存，留空则用已保存的 Key' : 'sk-...'} /></div>
+        <button className="btn ghost sm" style={{ width: '100%', marginTop: 12 }} disabled={mBusy || !f.baseUrl.trim()} onClick={pullModels}>
+          {mBusy ? <span className="spin" /> : (models.length ? `重新拉取模型列表（已有 ${models.length} 个）` : '拉取模型列表')}
+        </button>
+        {models.length > 0 && (
+          <div style={{ marginTop: 10, padding: '10px', background: '#f8f9fc', borderRadius: 10, display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <label className="sub" style={{ fontSize: 12 }}>从列表选择文本模型：
+              <select value={models.includes(f.model) ? f.model : ''} onChange={(e) => e.target.value && set('model', e.target.value)}
+                style={{ width: '100%', marginTop: 5, padding: '9px 10px', borderRadius: 8, border: '1px solid var(--line)', background: '#fff' }}>
+                <option value="">— 请选择（共 {models.length} 个）—</option>
+                {models.map((m) => <option key={m} value={m}>{m}</option>)}
+              </select>
+            </label>
+            <label className="sub" style={{ fontSize: 12 }}>从列表选择视觉模型（拍照识图用）：
+              <select value={models.includes(f.visionModel) ? f.visionModel : ''} onChange={(e) => set('visionModel', e.target.value)}
+                style={{ width: '100%', marginTop: 5, padding: '9px 10px', borderRadius: 8, border: '1px solid var(--line)', background: '#fff' }}>
+                <option value="">— 不指定 / 请选择 —</option>
+                {models.map((m) => <option key={m} value={m}>{m}</option>)}
+              </select>
+            </label>
+          </div>
+        )}
         {msg && <div className="sub" style={{ marginTop: 8 }}>{msg}</div>}
         <div className="row" style={{ gap: 8, marginTop: 12 }}>
           <button className="btn ghost sm grow" disabled={busy} onClick={test}>测试连通</button>
