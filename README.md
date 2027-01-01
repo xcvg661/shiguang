@@ -39,7 +39,7 @@ docker compose up -d --build
 
 ## Android App（APK）
 
-到 [Releases](https://github.com/xcvg661/shiguang/releases/latest) 下载 `shiguang-v0.2.0.apk` 安装（Android 8.0+，需允许"安装未知来源应用"）。
+到 [Releases](https://github.com/xcvg661/shiguang/releases/latest) 下载 `shiguang-v0.2.1.apk` 安装（Android 8.0+，需允许"安装未知来源应用"）。
 
 1. 首次打开：填 NAS 地址（局域网 `http://192.168.1.10:8787`，外网填 HTTPS 域名）→ 登录
 2. 设置 → 连接 → 授权 Health Connect → 立即同步
