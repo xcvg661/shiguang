@@ -97,7 +97,7 @@ async function api(req, res, p, u) {
 
   // ---------- 账号 ----------
   if (p === '/api/config') {
-    return send(res, 200, { registration_open: getSetting('registration_open') !== '0' });
+    return send(res, 200, { registration_open: getSetting('registration_open') !== '0', version: (process.env.APP_VERSION || '').replace(/^v/, '') });
   }
   if (p === '/api/register' && M === 'POST') {
     const b = await readBody(req);
