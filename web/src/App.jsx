@@ -23,7 +23,7 @@ export default function App() {
   const [ready, setReady] = useState(false);
   const [upd, setUpd] = useState(null);
 
-  // Android App 启动后自动检查新版本（每天提示一次，避免每次打开都弹）
+  // Android App 启动后自动检查新版本：每天最多提醒一次，避免每次打开都弹
   useEffect(() => {
     if (!isNative()) return;
     const t = setTimeout(async () => {
