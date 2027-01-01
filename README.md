@@ -48,12 +48,20 @@ docker compose up -d --build
 - **不需要 docker.sock、不重建容器、不操作 Docker**，数据在挂载目录里不动
 - App 更新包与网页也随 Release 提供（`shiguang-server-<版本>.tar.gz` + `SHA256SUMS.txt`）
 
-`docker-compose.yml` 不需要任何特殊挂载：
+`docker-compose.yml` 不需要任何特殊挂载，但建议使用 host 网络：
 
 ```yaml
-volumes:
-  - ./data:/data
+services:
+  shiguang:
+    image: ghcr.io/xcvg661/shiguang-app:latest
+    network_mode: host        # 部分 AI 接口只有 IPv6 记录，bridge 网络无 IPv6 出口会报 ENETUNREACH
+    volumes:
+      - ./data:/data
+    restart: unless-stopped
 ```
+
+> 为什么要 host 网络：一些 AI 中转/自建网关的域名只解析到 IPv6。Docker 默认 bridge 网络没有 IPv6 出口，容器内调用会失败并报 `ENETUNREACH`；改用 host 网络后容器直接使用宿主机网络栈（含 IPv6），服务端口仍是你设置的 8787。
+> 如果你的环境不方便用 host 网络，也可以继续用 `ports: ["8787:8787"]`，但要确保所填 AI 接口域名能解析到 IPv4。
 
 ### 命令行更新
 
