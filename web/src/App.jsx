@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { api, getToken, setToken, getServer, setServer, isNative } from './api.js';
 import { hcStatus, hcSync } from './health.js';
+import { checkUpdate } from './updater.js';
+import UpdateSheet from './views/Update.jsx';
 import Home from './views/Home.jsx';
 import Add from './views/Add.jsx';
 import Stats from './views/Stats.jsx';
@@ -19,6 +21,24 @@ export default function App() {
   const [user, setUser] = useState(null);
   const [tab, setTab] = useState('home');
   const [ready, setReady] = useState(false);
+  const [upd, setUpd] = useState(null);
+
+  // Android App 启动后自动检查新版本（每天提示一次，避免每次打开都弹）
+  useEffect(() => {
+    if (!isNative()) return;
+    const t = setTimeout(async () => {
+      try {
+        const today = new Date().toISOString().slice(0, 10);
+        if (localStorage.getItem('sg_upd_prompt') === today) return;
+        const r = await checkUpdate();
+        if (r?.hasUpdate) {
+          localStorage.setItem('sg_upd_prompt', today);
+          setUpd(r);
+        }
+      } catch { /* 网络不通就静默 */ }
+    }, 3000);
+    return () => clearTimeout(t);
+  }, []);
 
   useEffect(() => {
     if (!getToken()) { setReady(true); return; }
@@ -71,6 +91,7 @@ export default function App() {
           </button>
         ))}
       </nav>
+      {upd && <UpdateSheet info={upd} onClose={() => setUpd(null)} />}
     </div>
   );
 }

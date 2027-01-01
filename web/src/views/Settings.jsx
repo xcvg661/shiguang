@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { api, setToken, getServer, setServer, isNative } from '../api.js';
 import { hcStatus, hcRequest, hcSync, hcLast } from '../health.js';
+import { checkUpdate, currentVersion, updatePlugin } from '../updater.js';
+import UpdateSheet from './Update.jsx';
 
 const GOALS = [['lose', '减脂'], ['maintain', '保持'], ['gain', '增肌']];
 const ACTS = [[1.2, '久坐少动'], [1.375, '轻度活动'], [1.5, '中等偏低'], [1.55, '中度活动'], [1.725, '高强度'], [1.9, '专业训练']];;
@@ -28,6 +30,9 @@ export default function Settings({ user, onLogout }) {
       {tab === 'data' && <Data user={user} />}
       {tab === 'conn' && <Connect />}
       <div className="card">
+        <AppUpdate />
+      </div>
+      <div className="card">
         <div className="row" style={{ justifyContent: 'space-between' }}>
           <div><b>{user.username}</b>{user.is_admin ? <span className="sub"> · 管理员</span> : ''}</div>
           <div className="row" style={{ gap: 8 }}>
@@ -37,6 +42,41 @@ export default function Settings({ user, onLogout }) {
         </div>
       </div>
       {showPw && <PwSheet close={() => setShowPw(false)} />}
+    </div>
+  );
+}
+
+function AppUpdate() {
+  const [cur, setCur] = useState(null);
+  const [msg, setMsg] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [info, setInfo] = useState(null);
+
+  useEffect(() => { currentVersion().then((c) => setCur(c)).catch(() => {}); }, []);
+
+  const check = async () => {
+    setBusy(true); setMsg('');
+    try {
+      const r = await checkUpdate();
+      if (r.error) setMsg(r.error);
+      else if (r.hasUpdate) setInfo(r);
+      else setMsg(`已是最新版本（v${r.current}）`);
+    } catch (e) { setMsg('检查失败：' + String(e?.message || e)); }
+    setBusy(false);
+  };
+
+  if (!updatePlugin()) return null; // 网页版无需手动更新，NAS 镜像自动/手动更新
+  return (
+    <div>
+      <div className="row" style={{ justifyContent: 'space-between' }}>
+        <div>
+          <b>应用更新</b>
+          <div className="sub">当前版本 v{cur?.versionName || '…'} · 有新版时会弹窗提示</div>
+          {msg && <div className="sub" style={{ marginTop: 4 }}>{msg}</div>}
+        </div>
+        <button className="btn sm ghost" disabled={busy} onClick={check}>{busy ? <span className="spin" /> : '检查更新'}</button>
+      </div>
+      {info && <UpdateSheet info={info} onClose={() => setInfo(null)} />}
     </div>
   );
 }

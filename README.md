@@ -54,7 +54,15 @@ docker compose up -d
 
 ## Android App（APK）
 
-到 [Releases](https://github.com/xcvg661/shiguang/releases/latest) 下载 `shiguang-v0.3.0.apk` 安装（Android 8.0+，需允许"安装未知来源应用"）。
+到 [Releases](https://github.com/xcvg661/shiguang/releases/latest) 下载 `shiguang-v0.4.0.apk` 安装（Android 8.0+，需允许"安装未知来源应用"）。仓库为公开，下载不需要登录。
+
+### 应用内自动更新（v0.4.0 起）
+
+- App 打开时会自动查询 GitHub 最新 Release，发现新版本弹出更新提示（每天最多提示一次）
+- 在弹窗里点「立即更新」，App 会自动下载 APK（有进度条）并调起系统安装界面，点「安装」即可覆盖升级，数据不丢
+- 也可在 设置 → 应用更新 → 检查更新 手动检查；「检查更新」旁的版本号可确认当前版本
+- 首次安装 v0.4.0 需手动覆盖一次，之后的版本都可以在 App 里直接升
+
 
 1. 首次打开：填 NAS 地址（局域网 `http://192.168.1.10:8787`，外网填 HTTPS 域名）→ 登录
 2. 设置 → 连接 → 授权 Health Connect → 立即同步
