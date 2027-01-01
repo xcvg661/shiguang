@@ -39,23 +39,17 @@ docker compose up -d --build
 
 ## 更新（不用重新构建）
 
-代码推送到 GitHub 后，GitHub Actions 会自动构建镜像并发布到 `ghcr.io/xcvg661/shiguang:latest`。NAS 上只需要：
+代码推送到 GitHub 后，GitHub Actions 会自动构建镜像并发布到公开镜像仓库 `ghcr.io/xcvg661/shiguang-app:latest`。**NAS 拉取不需要任何登录**，直接：
 
 ```bash
 docker compose pull
 docker compose up -d
 ```
 
-因为镜像在私有仓库里，NAS 第一次拉取前要先登录一次（之后不用再登）：
-
-```bash
-# 去 GitHub 生成一个 classic PAT，只勾 read:packages 权限
-docker login ghcr.io -u 你的GitHub用户名 -p 你的PAT
-```
-
 也可以直接发给 NAS 上的 AI：
 
-> 帮我把 NAS 上的食光容器更新到最新版：进入食光的 compose 项目目录（或飞牛 Docker 界面的 Compose 项目），先确认 `docker-compose.yml` 里用的是镜像 `ghcr.io/xcvg661/shiguang:latest`（不是本地 build）；如果 `docker pull ghcr.io/xcvg661/shiguang:latest` 提示没有权限，先提示我配置 GitHub 的 read:packages 令牌登录 ghcr.io。然后执行 `docker compose pull && docker compose up -d`，最后访问 `http://127.0.0.1:8787/api/config` 确认返回正常，并告诉我新的版本。数据目录不要动。
+> 帮我把 NAS 上的食光容器更新/切换为拉取公开镜像：进入食光的 compose 项目目录（或飞牛 Docker 界面的 Compose 项目），把 compose 里的 `image` 改为 `ghcr.io/xcvg661/shiguang-app:latest` 并删掉 `build: .` 一行，保持端口、卷映射、环境变量不变；然后执行 `docker compose pull && docker compose up -d`（不需要登录）。最后访问 `http://127.0.0.1:8787/api/config` 确认正常，并告诉我当前镜像标签。数据目录不要动。
+
 
 
 ## Android App（APK）
