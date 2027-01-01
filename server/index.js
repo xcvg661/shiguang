@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { db, UPLOAD_DIR, getSetting, setSetting } from './db.js';
-import { createUser, verifyUser, createSession, sessionUser, dropSession, tokenUser, newToken } from './auth.js';
+import { createUser, verifyUser, createSession, sessionUser, dropSession, tokenUser, newToken, hashPw } from './auth.js';
 import { recognize, aiTest } from './ai.js';
 
 const PORT = Number(process.env.PORT || 8787);
@@ -109,6 +109,22 @@ async function api(req, res, p, u) {
   if (p === '/api/me') {
     const x = need();
     return send(res, 200, { id: x.id, username: x.username, is_admin: !!x.is_admin, registration_open: getSetting('registration_open') !== '0' });
+  }
+  if (p === '/api/me/password' && M === 'PUT') {
+    const x = need();
+    const b = await readBody(req);
+    if ((b.new_password || '').length < 6) throw new Error('新密码至少 6 位');
+    const ok = verifyUser(x.username, b.old_password || '');
+    if (!ok) throw new Error('原密码不正确');
+    const salt = crypto.randomBytes(8).toString('hex');
+    db.prepare('update users set pass_hash=?, salt=? where id=?').run(hashPw(b.new_password, salt), salt, x.id);
+    // 改密码后让其它设备全部下线，仅保留当前会话
+    const authh = req.headers.authorization || '';
+    let curTok = '';
+    if (authh.startsWith('Bearer ')) curTok = authh.slice(7).trim();
+    else { const m = (req.headers.cookie || '').match(/(?:^|; )sg_token=([0-9a-f]+)/); if (m) curTok = m[1]; }
+    db.prepare('delete from sessions where user_id=? and token != ?').run(x.id, curTok);
+    return send(res, 200, { ok: 1 });
   }
   if (p === '/api/users' && M === 'GET') {
     need(); if (!user.is_admin) throw new Error('需要管理员');

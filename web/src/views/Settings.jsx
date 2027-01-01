@@ -15,6 +15,7 @@ async function exportJson(path, name) {
 
 export default function Settings({ user, onLogout }) {
   const [tab, setTab] = useState('me');
+  const [showPw, setShowPw] = useState(false);
   return (
     <div>
       <div className="seg" style={{ marginBottom: 12 }}>
@@ -29,8 +30,51 @@ export default function Settings({ user, onLogout }) {
       <div className="card">
         <div className="row" style={{ justifyContent: 'space-between' }}>
           <div><b>{user.username}</b>{user.is_admin ? <span className="sub"> · 管理员</span> : ''}</div>
-          <button className="btn sm ghost" onClick={async () => { await api('/api/logout', { method: 'POST' }).catch(() => {}); setToken(''); onLogout(); }}>退出登录</button>
+          <div className="row" style={{ gap: 8 }}>
+            <button className="btn sm ghost" onClick={() => setShowPw(true)}>修改密码</button>
+            <button className="btn sm ghost" onClick={async () => { await api('/api/logout', { method: 'POST' }).catch(() => {}); setToken(''); onLogout(); }}>退出登录</button>
+          </div>
         </div>
+      </div>
+      {showPw && <PwSheet close={() => setShowPw(false)} />}
+    </div>
+  );
+}
+
+function PwSheet({ close }) {
+  const [oldPw, setOldPw] = useState('');
+  const [pw1, setPw1] = useState('');
+  const [pw2, setPw2] = useState('');
+  const [msg, setMsg] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const save = async () => {
+    setMsg('');
+    if (pw1.length < 6) { setMsg('新密码至少 6 位'); return; }
+    if (pw1 !== pw2) { setMsg('两次输入的新密码不一致'); return; }
+    setBusy(true);
+    try {
+      await api('/api/me/password', { method: 'PUT', body: { old_password: oldPw, new_password: pw1 } });
+      setMsg('密码已修改，其它设备会自动下线');
+      setTimeout(close, 1200);
+    } catch (e) { setMsg(e.message); }
+    setBusy(false);
+  };
+
+  return (
+    <div className="mask" onClick={close}>
+      <div className="sheet" onClick={(e) => e.stopPropagation()}>
+        <h2>修改密码<span className="x" onClick={close}>×</span></h2>
+        <input type="password" placeholder="当前密码" value={oldPw} onChange={(e) => setOldPw(e.target.value)} autoComplete="current-password"
+          style={{ width: '100%', padding: '12px 13px', borderRadius: 12, border: '1px solid var(--line)', marginBottom: 10, outline: 'none' }} />
+        <input type="password" placeholder="新密码（至少 6 位）" value={pw1} onChange={(e) => setPw1(e.target.value)} autoComplete="new-password"
+          style={{ width: '100%', padding: '12px 13px', borderRadius: 12, border: '1px solid var(--line)', marginBottom: 10, outline: 'none' }} />
+        <input type="password" placeholder="再输一遍新密码" value={pw2} onChange={(e) => setPw2(e.target.value)} autoComplete="new-password"
+          style={{ width: '100%', padding: '12px 13px', borderRadius: 12, border: '1px solid var(--line)', marginBottom: 10, outline: 'none' }} />
+        {msg && <div className="sub" style={{ marginBottom: 10 }}>{msg}</div>}
+        <button className="btn" style={{ width: '100%' }} disabled={busy || !oldPw || !pw1 || !pw2} onClick={save}>
+          {busy ? <span className="spin" /> : '确认修改'}
+        </button>
       </div>
     </div>
   );

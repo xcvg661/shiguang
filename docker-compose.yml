@@ -1,7 +1,8 @@
 services:
   shiguang:
+    # 默认直接拉 GitHub 上构建好的镜像：更新只需 docker compose pull && docker compose up -d
+    image: ghcr.io/xcvg661/shiguang:latest
     build: .
-    image: shiguang:latest
     container_name: shiguang
     ports:
       - "${PORT:-8787}:8787"

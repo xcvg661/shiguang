@@ -34,12 +34,33 @@ docker compose up -d --build
 > 1. 在 Docker 项目的 compose 配置里新增一个服务，源码仓库 `https://github.com/xcvg661/shiguang`（私有仓库，需先配置 GitHub 访问权限；也可以把仓库 zip 下载到 NAS 目录后在该目录执行 compose）
 > 2. 复制 `.env.example` 为 `.env`，端口默认 8787，AI 相关变量可留空（之后在 App 设置里填）
 > 3. 把 `./data` 卷映射到 NAS 上想存数据的目录
-> 4. `docker compose up -d --build`，等容器起来后访问 `http://NAS_IP:8787` 验证能打开登录页
+> 4. `docker compose up -d`，等容器起来后访问 `http://NAS_IP:8787` 验证能打开登录页
 > 5. 注册第一个账号，它会自动成为管理员
+
+## 更新（不用重新构建）
+
+代码推送到 GitHub 后，GitHub Actions 会自动构建镜像并发布到 `ghcr.io/xcvg661/shiguang:latest`。NAS 上只需要：
+
+```bash
+docker compose pull
+docker compose up -d
+```
+
+因为镜像在私有仓库里，NAS 第一次拉取前要先登录一次（之后不用再登）：
+
+```bash
+# 去 GitHub 生成一个 classic PAT，只勾 read:packages 权限
+docker login ghcr.io -u 你的GitHub用户名 -p 你的PAT
+```
+
+也可以直接发给 NAS 上的 AI：
+
+> 帮我把 NAS 上的食光容器更新到最新版：进入食光的 compose 项目目录（或飞牛 Docker 界面的 Compose 项目），先确认 `docker-compose.yml` 里用的是镜像 `ghcr.io/xcvg661/shiguang:latest`（不是本地 build）；如果 `docker pull ghcr.io/xcvg661/shiguang:latest` 提示没有权限，先提示我配置 GitHub 的 read:packages 令牌登录 ghcr.io。然后执行 `docker compose pull && docker compose up -d`，最后访问 `http://127.0.0.1:8787/api/config` 确认返回正常，并告诉我新的版本。数据目录不要动。
+
 
 ## Android App（APK）
 
-到 [Releases](https://github.com/xcvg661/shiguang/releases/latest) 下载 `shiguang-v0.2.1.apk` 安装（Android 8.0+，需允许"安装未知来源应用"）。
+到 [Releases](https://github.com/xcvg661/shiguang/releases/latest) 下载 `shiguang-v0.3.0.apk` 安装（Android 8.0+，需允许"安装未知来源应用"）。
 
 1. 首次打开：填 NAS 地址（局域网 `http://192.168.1.10:8787`，外网填 HTTPS 域名）→ 登录
 2. 设置 → 连接 → 授权 Health Connect → 立即同步
