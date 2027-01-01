@@ -71,7 +71,7 @@ docker compose up -d
 
 ## Android App（APK）
 
-到 [Releases](https://github.com/xcvg661/shiguang/releases/latest) 下载 `shiguang-v0.7.0.apk` 安装（Android 8.0+，需允许"安装未知来源应用"）。仓库为公开，下载不需要登录。
+到 [Releases](https://github.com/xcvg661/shiguang/releases/latest) 下载 `shiguang-v0.7.1.apk` 安装（Android 8.0+，需允许"安装未知来源应用"）。仓库为公开，下载不需要登录。
 
 ## 界面与功能说明
 
@@ -96,7 +96,7 @@ curl -X POST http://NAS地址:8787/api/inbox/summary \
 - 在弹窗里点「立即更新」，App 会自动下载 APK（有进度条）并调起系统安装界面，点「安装」即可覆盖升级，数据不丢
 - 也可在 设置 → 应用更新 → 检查更新 手动检查；旁边显示当前版本号
 - **服务器也能在 App 内更新**：设置 → 连接与更新 → 检查服务器更新 / 一键更新服务器
-- 首次安装 v0.6.0 需手动覆盖一次，之后的版本都可以在 App 里直接升（入口：设置 → 连接与更新 → 应用更新）
+- 首次安装 v0.7.x 需手动覆盖一次，之后的版本都可以在 App 里直接升（入口：设置 → 连接与更新 → 应用更新）
 
 
 
