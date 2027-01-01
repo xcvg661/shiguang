@@ -7,6 +7,7 @@ import Home from './views/Home.jsx';
 import Add from './views/Add.jsx';
 import Stats from './views/Stats.jsx';
 import Notes from './views/Notes.jsx';
+import Chat from './views/Chat.jsx';
 import Settings from './views/Settings.jsx';
 
 const TABS = [
@@ -14,6 +15,7 @@ const TABS = [
   { k: 'stats', t: '趋势', icon: '📈' },
   { k: 'add', t: '', icon: '＋' },
   { k: 'notes', t: '总结', icon: '📝' },
+  { k: 'chat', t: '问 AI', icon: '💬' },
   { k: 'settings', t: '设置', icon: '⚙️' },
 ];
 
@@ -67,7 +69,7 @@ export default function App() {
     return () => document.removeEventListener('visibilitychange', onVis);
   }, [user]);
 
-  const go = (k) => { location.hash = '#/' + k; };
+  const go = (k, q) => { location.hash = '#/' + k + (q ? '?' + q : ''); };
 
   if (!ready) return <div className="center">加载中…</div>;
   if (!user) return <Login onOk={setUser} />;
@@ -79,7 +81,8 @@ export default function App() {
           {tab === 'home' && <Home go={go} />}
           {tab === 'stats' && <Stats />}
           {tab === 'add' && <Add go={go} />}
-          {tab === 'notes' && <Notes />}
+          {tab === 'notes' && <Notes go={go} />}
+          {tab === 'chat' && <Chat go={go} />}
           {tab === 'settings' && <Settings user={user} onLogout={() => { setToken(''); setUser(null); }} />}
         </ErrorBoundary>
       </div>

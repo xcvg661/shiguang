@@ -74,18 +74,21 @@ export default function Home({ go }) {
         </div>
       )}
 
-      {day?.summary && (
-        <div className="card row" style={{ cursor: 'pointer', justifyContent: 'space-between' }} onClick={() => go('notes')}>
-          <div className="row">
-            <span style={{ fontSize: 20 }}>📝</span>
-            <div className="grow">
-              <div style={{ fontSize: 14 }}>{day.summary.title || '每日总结'}</div>
-              <div className="sub">来自你的 AI · 点击查看</div>
-            </div>
+      <div className="card row" style={{ justifyContent: 'space-between', padding: '12px 16px' }}>
+        <div className="row" style={{ gap: 8, minWidth: 0 }}>
+          <span style={{ fontSize: 20 }}>{day?.summary ? '📝' : '💬'}</span>
+          <div className="grow" style={{ minWidth: 0 }}>
+            <div style={{ fontSize: 14 }}>{day?.summary ? (day.summary.title || '饮食总结') : '还没有今天的饮食总结'}</div>
+            <div className="sub">{day?.summary ? 'AI 生成 · 点右侧查看或追问' : '点右侧生成，或直接问 AI'}</div>
           </div>
-          <span className="sub">›</span>
         </div>
-      )}
+        <div className="row" style={{ gap: 6, flex: 'none' }}>
+          {day?.summary && (
+            <button className="btn sm ghost" onClick={() => go('notes')}>查看</button>
+          )}
+          <button className="btn sm" onClick={() => go('chat', 'date=' + date)}>问 AI</button>
+        </div>
+      </div>
 
       {MEALS.map((m) => {
         const items = (day?.entries || []).filter((e) => e.meal === m.k);

@@ -4,7 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { db, UPLOAD_DIR, getSetting, setSetting } from './db.js';
 import { createUser, verifyUser, createSession, sessionUser, dropSession, tokenUser, newToken, hashPw } from './auth.js';
-import { recognize, aiTest, listModels } from './ai.js';
+import { recognize, aiTest, listModels, aiChat, aiDailySummary } from './ai.js';
 import { handleMcpHttp } from './mcp.js';
 import { bootstrapMode, latestReleaseInfo, prepareUpdate, confirmIfTrying, lastFailure, scheduleSwitchExit } from './selfupdate.mjs';
 
@@ -80,6 +80,36 @@ function totalsOf(userId, date) {
     coalesce(sum(fat),0) fat, coalesce(sum(carb),0) carb, coalesce(sum(fiber),0) fiber, coalesce(sum(na),0) na
     from entries where user_id=? and date=?`).get(userId, date);
   return { kcal: Math.round(r.kcal), protein: Math.round(r.protein * 10) / 10, fat: Math.round(r.fat * 10) / 10, carb: Math.round(r.carb * 10) / 10, fiber: Math.round(r.fiber * 10) / 10, na: Math.round(r.na) };
+}
+
+// 把某天的饮食/目标/体重/活动整理成给 AI 的上下文文本
+function dietContext(uid, date) {
+  const p = db.prepare('select * from profile where user_id=?').get(uid) || {};
+  const rows = db.prepare('select meal,name,amount,unit,kcal,protein,fat,carb from entries where user_id=? and date=? order by id').all(uid, date);
+  const t = totalsOf(uid, date);
+  const w = db.prepare('select kg, body_fat from weights where user_id=? and date=?').get(uid, date);
+  const act = db.prepare('select steps, active_kcal from activity where user_id=? and date=?').get(uid, date);
+  const sum = db.prepare('select title,content from summaries where user_id=? and date=? order by id desc limit 1').get(uid, date);
+  const label = { breakfast: '早餐', lunch: '午餐', dinner: '晚餐', snack: '加餐' };
+  const lines = [`日期：${date}`];
+  if (p.height || p.weight) {
+    lines.push(`用户：${p.sex === 'female' ? '女' : '男'}，${p.age || '?'} 岁，身高 ${p.height || '?'} cm，体重 ${p.weight || '?'} kg，目标：${p.goal === 'lose' ? '减脂' : p.goal === 'gain' ? '增肌' : '保持'}`);
+  }
+  lines.push(`每日目标：热量 ${p.kcal_target || '未设置'} kcal，蛋白质 ${p.protein_target || '未设置'} g，碳水 ${p.carb_target || '未设置'} g，脂肪 ${p.fat_target || '未设置'} g`);
+  if (w) lines.push(`当天体重：${w.kg} kg${w.body_fat ? `，体脂 ${w.body_fat}%` : ''}`);
+  if (act && (act.steps != null || act.active_kcal != null)) lines.push(`活动：步数 ${act.steps ?? '—'}，活动消耗 ${act.active_kcal ?? 0} kcal`);
+  lines.push(`已摄入：热量 ${t.kcal} kcal，蛋白质 ${t.protein} g，碳水 ${t.carb} g，脂肪 ${t.fat} g`);
+  if (p.kcal_target) lines.push(`剩余可吃：${Math.round(p.kcal_target + (act?.active_kcal || 0) - t.kcal)} kcal（含活动消耗补偿）`);
+  if (!rows.length) {
+    lines.push('饮食记录：这一天还没有记录任何食物');
+  } else {
+    lines.push('饮食记录：');
+    for (const e of rows) {
+      lines.push(`- ${label[e.meal] || e.meal}：${e.name}${e.amount ? ` ${e.amount}${e.unit || 'g'}` : ''}，${Math.round(e.kcal || 0)} kcal（蛋白 ${e.protein || 0}g / 碳水 ${e.carb || 0}g / 脂肪 ${e.fat || 0}g）`);
+    }
+  }
+  if (sum) lines.push(`当天已有总结（${sum.title || '饮食总结'}）：\n${String(sum.content).slice(0, 3000)}`);
+  return lines.join('\n');
 }
 
 const server = http.createServer(async (req, res) => {
@@ -184,7 +214,7 @@ async function api(req, res, p, u) {
     const entries = db.prepare('select * from entries where user_id=? and date=? order by id').all(x.id, date);
     const profile = db.prepare('select * from profile where user_id=?').get(x.id);
     const w = db.prepare('select * from weights where user_id=? and date=?').get(x.id, date);
-    const summary = db.prepare('select id,title,category,created_at from summaries where user_id=? and date=? order by id desc limit 1').get(x.id, date);
+    const summary = db.prepare("select id,title,category,created_at from summaries where user_id=? and date=? and category in ('饮食总结','每日总结') order by id desc limit 1").get(x.id, date);
     const activity = db.prepare('select * from activity where user_id=? and date=?').get(x.id, date) || null;
     return send(res, 200, { date, entries, totals: totalsOf(x.id, date), profile, weight: w || null, summary: summary || null, activity });
   }
@@ -296,6 +326,35 @@ async function api(req, res, p, u) {
     const b = await readBody(req).catch(() => ({}));
     const models = await listModels({ baseUrl: b.baseUrl, apiKey: b.apiKey });
     return send(res, 200, { models, count: models.length });
+  }
+  // 与 AI 对话（自动带上当天饮食数据作为上下文）
+  if (p === '/api/ai/chat' && M === 'POST') {
+    const x = need();
+    const b = await readBody(req);
+    const date = validDate(b.date) ? b.date : todayStr();
+    const context = dietContext(x.id, date);
+    const reply = await aiChat({ messages: Array.isArray(b.messages) ? b.messages : [], context });
+    return send(res, 200, { reply, date });
+  }
+  // 让 AI 生成/重新生成某天的饮食总结
+  if (p === '/api/ai/summary' && M === 'POST') {
+    const x = need();
+    const b = await readBody(req);
+    const date = validDate(b.date) ? b.date : todayStr();
+    const context = dietContext(x.id, date);
+    const content = await aiDailySummary({ context });
+    const title = `${date.slice(5)} 饮食总结`;
+    const exist = db.prepare("select id from summaries where user_id=? and date=? and category='饮食总结' order by id desc limit 1").get(x.id, date);
+    let id;
+    if (exist) {
+      db.prepare("update summaries set title=?, content=?, source='ai' where id=?").run(title, content, exist.id);
+      id = exist.id;
+    } else {
+      const r = db.prepare("insert into summaries(user_id,date,title,content,source,category) values(?,?,?,?,'ai','饮食总结')")
+        .run(x.id, date, title, content);
+      id = Number(r.lastInsertRowid);
+    }
+    return send(res, 200, { id, date, title, content });
   }
 
   // ---------- 每日总结收件箱 ----------

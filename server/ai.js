@@ -215,6 +215,40 @@ function guessMeal(h) {
   return 'dinner';
 }
 
+const DIET_SYS = `你是「食光」饮食记录 App 里的营养师助手。要求：
+- 用简体中文回答，口语化、简洁，需要时再分点，不要长篇大论
+- 只依据用户给出的数据说话，不要编造食物或数字；数据不足就直接说明，并给通用建议
+- 用户问“今天吃得怎么样/怎么改进/晚上该吃什么”这类问题时，要结合已摄入和剩余额度给出可执行的具体建议（例如具体食物、大概分量）
+- 不做医疗诊断；涉及疾病、用药、极端节食时建议咨询医生或注册营养师`;
+
+export async function aiChat({ messages = [], context = '' } = {}) {
+  const cfg = aiConfig();
+  if (!cfg.baseUrl || !cfg.apiKey || !cfg.model) throw new Error('还没配置 AI，请到 设置 → AI 服务 填写接口地址、Key 并选择模型');
+  const clean = messages
+    .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim())
+    .slice(-12)
+    .map((m) => ({ role: m.role, content: m.content.slice(0, 4000) }));
+  if (!clean.length || clean[clean.length - 1].role !== 'user') throw new Error('请输入要问的问题');
+  const sys = context ? `${DIET_SYS}\n\n用户数据如下（可能不完整）：\n${context}` : DIET_SYS;
+  const reply = await chat(cfg, [{ role: 'system', content: sys }, ...clean], cfg.model);
+  return String(reply || '').trim();
+}
+
+export async function aiDailySummary({ context = '' } = {}) {
+  const cfg = aiConfig();
+  if (!cfg.baseUrl || !cfg.apiKey || !cfg.model) throw new Error('还没配置 AI，请到 设置 → AI 服务 填写接口地址、Key 并选择模型');
+  if (!context.trim()) throw new Error('没有可总结的饮食数据');
+  const sys = `你是饮食记录助手，要根据用户的当日饮食数据写一份每日饮食总结（Markdown）。要求：
+- 固定四节：## 今日概览 / ## 亮点 / ## 需要注意 / ## 明日建议
+- 「今日概览」一句话说清热量和三大营养素完成情况
+- 「亮点」和「需要注意」各 1-3 条，短句
+- 「明日建议」给 2-3 条具体可执行的建议（具体食物或调整量）
+- 只依据给定数据，缺数据不要编造；不要寒暄
+- 直接输出 Markdown 正文，不要用代码块包裹，不要加额外说明`;
+  const raw = await chat(cfg, [{ role: 'system', content: sys }, { role: 'user', content: context }], cfg.model);
+  return String(raw || '').replace(/^```(?:markdown|md)?\s*/i, '').replace(/```\s*$/, '').trim();
+}
+
 export async function aiTest(overrides = {}) {
   const saved = aiConfig();
   const cfg = {

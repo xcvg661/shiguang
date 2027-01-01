@@ -1,79 +1,50 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { api } from '../api.js';
+import { api, todayLocal, addDays } from '../api.js';
 import { md } from '../md.js';
 
-const PRESETS = ['每日总结', '工作', '健康', '日报'];
+// 只展示饮食类总结（含老数据里的「每日总结」）
+const DIET_CATS = ['饮食总结', '每日总结'];
 
-const CURL = `curl -X POST https://你的地址/api/inbox/summary \\
-  -H "Authorization: Bearer 令牌" \\
-  -H "Content-Type: application/json" \\
-  -d '{"date":"2027-01-01","title":"工作总结","category":"工作","content":"## 今天..."}'`;
-
-const CAT_COLOR = {
-  '每日总结': { bg: '#eaf2ff', fg: '#2f7bff' },
-  '工作': { bg: '#fff2e2', fg: '#d97a16' },
-  '健康': { bg: '#e6f8ee', fg: '#1fa35b' },
-  '日报': { bg: '#f1ebff', fg: '#7a4de8' },
-};
-const catStyle = (c) => {
-  const s = CAT_COLOR[c] || { bg: '#f0f1f5', fg: '#5a6275' };
-  return { fontSize: 11, padding: '2px 8px', borderRadius: 8, background: s.bg, color: s.fg, flex: 'none' };
-};
-
-export default function Notes() {
+export default function Notes({ go }) {
   const [all, setAll] = useState([]);
+  const [date, setDate] = useState(todayLocal());
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
-  const [cat, setCat] = useState('全部');
-  const [q, setQ] = useState('');
-  const [sort, setSort] = useState('desc'); // desc 最新在前 | asc 最早在前
-  const [grouped, setGrouped] = useState(true); // 按月收纳 / 平铺
   const [openMonths, setOpenMonths] = useState(null);
   const [cur, setCur] = useState(null);
 
   const load = () => api('/api/summaries?days=3650').then((list) => {
-    setAll(list);
-    // 默认只展开最近一个月（按月收纳时不会一打开一长串）
-    if (list.length) setOpenMonths(new Set([String(list[0].date).slice(0, 7)]));
+    const diet = list.filter((s) => DIET_CATS.includes(s.category || '每日总结'));
+    setAll(diet);
+    setOpenMonths((prev) => prev || new Set(diet.length ? [String(diet[0].date).slice(0, 7)] : []));
   }).catch((e) => setErr(e.message));
+
   useEffect(() => { load(); }, []);
 
-  // 已有分类（预设 + 自定义出现的）
-  const cats = useMemo(() => {
-    const set = new Set(PRESETS);
-    all.forEach((s) => s.category && set.add(s.category));
-    return ['全部', ...Array.from(set)];
-  }, [all]);
-
-  const counts = useMemo(() => {
-    const c = { '全部': all.length };
-    for (const s of all) c[s.category] = (c[s.category] || 0) + 1;
-    return c;
-  }, [all]);
-
-  const filtered = useMemo(() => {
-    let list = all;
-    if (cat !== '全部') list = list.filter((s) => (s.category || '每日总结') === cat);
-    const kw = q.trim().toLowerCase();
-    if (kw) list = list.filter((s) => (s.title || '').toLowerCase().includes(kw) || (s.preview || '').toLowerCase().includes(kw));
-    const sorted = [...list].sort((a, b) => {
-      if (a.date !== b.date) return sort === 'desc' ? (a.date < b.date ? 1 : -1) : (a.date > b.date ? 1 : -1);
-      return sort === 'desc' ? b.id - a.id : a.id - b.id;
-    });
-    return sorted;
-  }, [all, cat, q, sort]);
-
-  // 按月分组
   const months = useMemo(() => {
     const m = new Map();
-    for (const s of filtered) {
+    for (const s of all) {
       const k = String(s.date).slice(0, 7);
       if (!m.has(k)) m.set(k, []);
       m.get(k).push(s);
     }
-    const keys = Array.from(m.keys());
-    keys.sort((a, b) => sort === 'desc' ? b.localeCompare(a) : a.localeCompare(b));
-    return keys.map((k) => ({ key: k, list: m.get(k) }));
-  }, [filtered, sort]);
+    return Array.from(m.keys()).sort((a, b) => b.localeCompare(a)).map((k) => ({ key: k, list: m.get(k) }));
+  }, [all]);
+
+  const hasToday = all.some((s) => s.date === date);
+
+  const gen = async () => {
+    if (busy) return;
+    setBusy(true); setMsg(''); setErr('');
+    try {
+      const r = await api('/api/ai/summary', { method: 'POST', body: { date } });
+      setMsg(`${r.date} 的饮食总结已生成`);
+      await load();
+      setCur({ ...r, source: 'ai', category: '饮食总结' });
+    } catch (e) { setErr(e.message); }
+    setBusy(false);
+  };
 
   const open = (id) => api('/api/summaries/' + id).then(setCur).catch((e) => setErr(e.message));
 
@@ -83,64 +54,44 @@ export default function Notes() {
     setOpenMonths(s);
   };
 
-  // 正在筛选分类或搜索时自动展开所有匹配月份，避免只看到“1 篇”文件夹却找不到内容
-  const hasFilter = cat !== '全部' || q.trim().length > 0;
-
-  const renderItem = (s) => (
-    <div className="note-item" key={s.id} onClick={() => open(s.id)}>
-      <div className="row" style={{ gap: 8, justifyContent: 'flex-start' }}>
-        <span className="sub" style={{ fontSize: 12, width: 46, flex: 'none' }}>{String(s.date).slice(5)}</span>
-        <span style={catStyle(s.category || '每日总结')}>{s.category || '每日总结'}</span>
-        <b style={{ fontSize: 14, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.title || '总结'}</b>
-      </div>
-      {s.preview && <div className="sub" style={{ marginTop: 3, paddingLeft: 54, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.preview}</div>}
-    </div>
-  );
+  const days = [-3, -2, -1, 0].map((i) => addDays(todayLocal(), i)).reverse();
 
   return (
     <div>
-      {/* 筛选与排序 */}
-      <div className="card" style={{ paddingBottom: 12 }}>
-        <div style={{ display: 'flex', gap: 6, overflowX: 'auto', paddingBottom: 8 }}>
-          {cats.map((c) => (
-            <button key={c} onClick={() => setCat(c)} style={{
-              flex: 'none', fontSize: 12, padding: '5px 11px', borderRadius: 14,
-              background: cat === c ? 'var(--blue)' : '#f2f4f8', color: cat === c ? '#fff' : 'var(--ink)',
-            }}>{c}{counts[c] ? ` ${counts[c]}` : ''}</button>
+      <div className="card">
+        <h3>AI 饮食总结<small className="hint">只保留饮食总结</small></h3>
+        <div style={{ display: 'flex', gap: 6, marginBottom: 10 }}>
+          {days.map((d) => (
+            <button key={d} onClick={() => setDate(d)} style={{
+              fontSize: 12, padding: '5px 10px', borderRadius: 12,
+              background: d === date ? 'var(--blue)' : '#f2f4f8',
+              color: d === date ? '#fff' : 'var(--ink)',
+            }}>{d === todayLocal() ? '今天' : d.slice(5)}</button>
           ))}
         </div>
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索标题或内容关键词"
-          style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid var(--line)', outline: 'none', marginTop: 2 }} />
-        <div className="row" style={{ justifyContent: 'space-between', marginTop: 10 }}>
-          <div className="seg" style={{ padding: 2 }}>
-            <button className={sort === 'desc' ? 'on' : ''} onClick={() => setSort('desc')} style={{ padding: '5px 12px', fontSize: 12 }}>最新在前</button>
-            <button className={sort === 'asc' ? 'on' : ''} onClick={() => setSort('asc')} style={{ padding: '5px 12px', fontSize: 12 }}>最早在前</button>
-          </div>
-          <div className="seg" style={{ padding: 2 }}>
-            <button className={grouped ? 'on' : ''} onClick={() => setGrouped(true)} style={{ padding: '5px 12px', fontSize: 12 }}>按月收纳</button>
-            <button className={!grouped ? 'on' : ''} onClick={() => setGrouped(false)} style={{ padding: '5px 12px', fontSize: 12 }}>平铺</button>
-          </div>
+        <div className="row" style={{ gap: 8 }}>
+          <button className="btn sm grow" disabled={busy} onClick={gen}>
+            {busy ? '正在生成…' : (hasToday ? `重新生成 ${date === todayLocal() ? '今天' : date.slice(5)} 的总结` : `生成 ${date === todayLocal() ? '今天' : date.slice(5)} 的饮食总结`)}
+          </button>
+          <button className="btn sm ghost" onClick={() => go('chat', 'date=' + date)}>问 AI</button>
         </div>
+        <div className="sub" style={{ marginTop: 8 }}>
+          依据这天的饮食记录、营养目标和体重活动，生成「今日概览 / 亮点 / 需要注意 / 明日建议」四节。想针对总结追问，点「问 AI」。
+        </div>
+        {msg && <div className="sub" style={{ marginTop: 8, color: 'var(--green)' }}>{msg}</div>}
+        {err && <div className="err" style={{ marginTop: 8 }}>{err}</div>}
       </div>
 
-      {err && <div className="err" style={{ marginBottom: 10 }}>{err}</div>}
-
       {all.length === 0 ? (
-        <div className="card">
-          <h3>每日总结<small className="hint">外部 AI 推送到这里</small></h3>
-          <div className="sub" style={{ padding: '10px 0' }}>还没有总结。支持推送不同类型（每日总结/工作/健康/日报），App 内自动按分类、按月收纳。</div>
-          <div className="code-box">{CURL}</div>
+        <div className="card" style={{ textAlign: 'center' }}>
+          <span className="sub">还没有饮食总结，点上面的按钮生成一份</span>
         </div>
-      ) : filtered.length === 0 ? (
-        <div className="card" style={{ textAlign: 'center' }}><span className="sub">没有符合条件的总结</span></div>
-      ) : grouped ? (
+      ) : (
         months.map((m) => {
           const [y, mo] = m.key.split('-');
-          const isOpen = hasFilter || (openMonths ? openMonths.has(m.key) : false);
-          const subCats = {};
-          m.list.forEach((s) => { const c = s.category || '每日总结'; subCats[c] = (subCats[c] || 0) + 1; });
+          const isOpen = openMonths ? openMonths.has(m.key) : false;
           return (
-            <div className="card" key={m.key} style={{ paddingTop: 10, paddingBottom: isOpen ? 10 : 10 }}>
+            <div className="card" key={m.key} style={{ paddingTop: 10 }}>
               <div className="row" style={{ justifyContent: 'space-between', cursor: 'pointer', padding: '4px 0' }} onClick={() => toggleMonth(m.key)}>
                 <div className="row" style={{ gap: 8 }}>
                   <span style={{ fontSize: 18 }}>{isOpen ? '📂' : '📁'}</span>
@@ -149,68 +100,50 @@ export default function Notes() {
                 </div>
                 <span className="sub">{isOpen ? '收起' : '展开'}</span>
               </div>
-              <div className="sub" style={{ fontSize: 11, marginTop: 2, paddingLeft: 28 }}>
-                {Object.entries(subCats).map(([c, n]) => `${c} ${n}`).join(' · ')}
-              </div>
-              {isOpen && <div style={{ marginTop: 4 }}>{m.list.map(renderItem)}</div>}
+              {isOpen && (
+                <div style={{ marginTop: 4 }}>
+                  {m.list.map((s) => (
+                    <div className="note-item" key={s.id} onClick={() => open(s.id)}>
+                      <div className="row" style={{ gap: 8, justifyContent: 'flex-start' }}>
+                        <span className="sub" style={{ fontSize: 12, width: 46, flex: 'none' }}>{String(s.date).slice(5)}</span>
+                        <b style={{ fontSize: 14, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.title || '饮食总结'}</b>
+                      </div>
+                      {s.preview && <div className="sub" style={{ marginTop: 3, paddingLeft: 54, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.preview}</div>}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           );
         })
-      ) : (
-        <div className="card">{filtered.map(renderItem)}</div>
       )}
 
-      {cur && <Detail cur={cur} allCats={Array.from(new Set([...PRESETS, ...all.map((s) => s.category).filter(Boolean)]))} onClose={() => { setCur(null); load(); }} />}
+      {cur && (
+        <Detail
+          cur={cur}
+          onClose={() => { setCur(null); load(); }}
+          onAsk={() => { const d = cur.date; setCur(null); go('chat', 'date=' + d); }}
+        />
+      )}
     </div>
   );
 }
 
-function Detail({ cur, allCats, onClose }) {
-  const [category, setCategory] = useState(cur.category || '每日总结');
-  const [customCat, setCustomCat] = useState('');
-  const [title, setTitle] = useState(cur.title || '');
-  const [saving, setSaving] = useState(false);
-  const [msg, setMsg] = useState('');
-  const isCustom = category === '__custom';
-  const effCat = isCustom ? (customCat.trim() || '每日总结') : category;
-
-  const save = async () => {
-    setSaving(true); setMsg('');
-    try {
-      await api('/api/summaries/' + cur.id, { method: 'PUT', body: { category: effCat, title: title.trim() || effCat } });
-      setMsg('已保存');
-      setTimeout(onClose, 500);
-    } catch (e) { setMsg(e.message); }
-    setSaving(false);
-  };
-
+function Detail({ cur, onClose, onAsk }) {
   const del = async () => {
-    if (!confirm('删除这条总结？')) return;
+    if (!confirm('删除这天的饮食总结？')) return;
     await api('/api/summaries/' + cur.id, { method: 'DELETE' });
     onClose();
   };
-
   return (
     <div className="mask" onClick={onClose}>
       <div className="sheet" onClick={(e) => e.stopPropagation()}>
-        <h2>总结详情<span className="x" onClick={onClose}>×</span></h2>
-        <div className="sub" style={{ marginBottom: 10 }}>{cur.date} · {cur.source === 'external' ? '外部推送' : cur.source}</div>
-
-        <div className="row" style={{ gap: 8, marginBottom: 10 }}>
-          <select value={category} onChange={(e) => setCategory(e.target.value)} style={{ padding: '8px 10px', borderRadius: 10, border: '1px solid var(--line)', background: '#fff' }}>
-            {allCats.map((c) => <option key={c} value={c}>{c}</option>)}
-            <option value="__custom">自定义分类…</option>
-          </select>
-          {isCustom && <input placeholder="输入分类名，如：周报" value={customCat} onChange={(e) => setCustomCat(e.target.value)} style={{ flex: 1, padding: '8px 10px', borderRadius: 10, border: '1px solid var(--line)' }} />}
-        </div>
-        <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="标题" style={{ width: '100%', padding: '9px 11px', borderRadius: 10, border: '1px solid var(--line)', marginBottom: 10 }} />
-
+        <h2>{cur.title || '饮食总结'}<span className="x" onClick={onClose}>×</span></h2>
+        <div className="sub" style={{ marginBottom: 10 }}>{cur.date} · {cur.source === 'ai' ? 'AI 生成' : '外部推送'}</div>
         <div className="md-body" dangerouslySetInnerHTML={{ __html: md(cur.content) }} />
-
-        {msg && <div className="sub" style={{ marginTop: 10 }}>{msg}</div>}
         <div className="row" style={{ gap: 8, marginTop: 14 }}>
           <button className="btn sm danger" onClick={del}>删除</button>
-          <button className="btn sm grow" disabled={saving} onClick={save}>保存分类/标题</button>
+          <button className="btn sm grow" onClick={onAsk}>针对这天问 AI</button>
         </div>
       </div>
     </div>
