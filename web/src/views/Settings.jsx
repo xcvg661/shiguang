@@ -259,8 +259,13 @@ function Ai() {
   };
   const test = async () => {
     setBusy(true); setMsg('');
-    try { const r = await api('/api/ai/test', { method: 'POST' }); setMsg('连通正常：' + r.reply); }
-    catch (e) { setMsg('失败：' + e.message); }
+    try {
+      const r = await api('/api/ai/test', {
+        method: 'POST',
+        body: { baseUrl: f.baseUrl, model: f.model, visionModel: f.visionModel, apiKey: f.apiKey || undefined },
+      });
+      setMsg('连通正常：' + r.reply);
+    } catch (e) { setMsg('失败：' + e.message); }
     setBusy(false);
   };
 

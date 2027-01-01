@@ -288,7 +288,8 @@ async function api(req, res, p, u) {
   }
   if (p === '/api/ai/test' && M === 'POST') {
     need(); if (!user.is_admin) throw new Error('需要管理员');
-    return send(res, 200, { reply: await aiTest() });
+    const b = await readBody(req).catch(() => ({}));
+    return send(res, 200, { reply: await aiTest(b || {}) });
   }
   if (p === '/api/ai/models' && M === 'POST') {
     need();

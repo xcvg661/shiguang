@@ -21,8 +21,76 @@ function normBase(base) {
     .replace(/\/models$/i, '');
 }
 
-function chatUrl(base) {
-  return normBase(base) + '/chat/completions';
+// 从异常链里挖出真正的错误码（Node 的 fetch 会把原因藏在 cause / AggregateError 里）
+function errCode(e) {
+  if (!e) return '';
+  if (e.name === 'TimeoutError' || e.name === 'AbortError') return 'TIMEOUT';
+  const seen = [];
+  const walk = (x, depth) => {
+    if (!x || depth > 4) return '';
+    const code = String(x.code || x.errno || '');
+    if (code && code !== 'UND_ERR_HEADERS_TIMEOUT') seen.push(code);
+    if (Array.isArray(x.errors)) for (const sub of x.errors) walk(sub, depth + 1);
+    if (x.cause) walk(x.cause, depth + 1);
+    return '';
+  };
+  walk(e, 0);
+  return seen[0] || '';
+}
+
+// 把各种失败翻译成人能看懂、能动手改的提示
+function explain({ status, code, message, body }, kind = 'models') {
+  const text = `${message || ''} ${body || ''}`;
+  const isChat = kind === 'chat';
+  if (/Failed to parse URL|Invalid URL|ERR_INVALID_URL/i.test(text)) {
+    return '接口地址格式不对（有多余空格、中文标点或缺少 https://）';
+  }
+  if (code === 'EMPTY') return '接口能连上，但没有返回任何模型（该 Key 可能没有模型列表权限，或没有可用模型）';
+  if (code === 'BAD_JSON') return isChat ? '接口返回的不是对话结果（地址可能指向了网页而不是 API）' : '接口返回的不是模型列表（地址可能指向了网页而不是 API）';
+  if (status === 401 || status === 403) {
+    return isChat
+      ? 'Key 无效或不被该接口接受（401/403），请检查 Key 是否正确、是否属于这个服务商'
+      : 'Key 无效，或这把 Key 没有读取模型列表的权限（401/403）';
+  }
+  if (status === 404) return isChat ? '该地址下没有对话接口（404），接口地址可能填错了' : '该地址下没有模型列表接口（404），接口地址可能填错了';
+  if (status === 429) return '请求太频繁或额度用尽（429）';
+  if (status >= 500) return `服务商暂时不可用（${status}）`;
+  if (code === 'ENOTFOUND') return '域名解析失败：NAS 解析不到这个域名（地址拼写错误或 DNS 问题）';
+  if (code === 'EAI_AGAIN') return '域名解析暂时失败：NAS 的 DNS 服务不稳定，请稍后重试';
+  if (code === 'ECONNREFUSED') return '连接被拒绝：地址或端口不对（该端口没有服务在监听）';
+  if (code === 'ECONNRESET') return '连接被重置：对方或网络中间设备中断了连接（也可能是域名解析不到）';
+  if (code === 'ETIMEDOUT' || code === 'TIMEOUT' || code === 'UND_ERR_CONNECT_TIMEOUT') return '连接超时：NAS 到该地址网络不通（可能被网络限制或需要代理）';
+  if (code === 'UND_ERR_SOCKET' || code === 'EPIPE') return '连接中断：对方异常关闭了连接';
+  if (/CERT|SSL|TLS|SELF_SIGNED|UNABLE_TO_VERIFY|DEPTH_ZERO/i.test(code)) return 'HTTPS 证书校验失败（自签名证书或证书链不完整）';
+  if (code) return `网络错误（${code}）`;
+  return '连接失败：NAS 无法建立到该地址的网络连接（请检查地址、端口与 NAS 的外网访问）';
+}
+
+// 按优先级给出可能的接口根路径：显式带了 /vN 的优先用它，否则先试 /v1
+function baseCandidates(base) {
+  const b = normBase(base);
+  const list = [];
+  const add = (u) => { if (u && !list.includes(u)) list.push(u); };
+  const verMatch = /\/v\d+[a-z0-9.-]*$/i.exec(b);
+  if (verMatch) {
+    add(b);
+    const root = b.replace(/\/v\d+[a-z0-9.-]*$/i, '');
+    add(root + '/v1');
+    add(root);
+  } else {
+    add(b + '/v1');
+    add(b);
+  }
+  return list;
+}
+
+function candidateUrls(base) {
+  const list = [];
+  for (const b of baseCandidates(base)) list.push(b + '/models');
+  // Ollama 原生列表接口（自建模型服务常见）
+  const b = normBase(base);
+  if (!/\/api$/i.test(b)) list.push(b.replace(/\/v\d+[a-z0-9.-]*$/i, '') + '/api/tags');
+  return [...new Set(list)];
 }
 
 export async function listModels({ baseUrl, apiKey } = {}) {
@@ -30,59 +98,69 @@ export async function listModels({ baseUrl, apiKey } = {}) {
   const base = normBase(baseUrl !== undefined && baseUrl !== '' ? baseUrl : saved.baseUrl);
   const key = String(apiKey || '').trim() || saved.apiKey;
   if (!base) throw new Error('请先填写接口地址（Base URL）');
-  if (!key) throw new Error('请先填写 API Key');
+  if (!key) throw new Error('请先填写 API Key（填好后可先点「保存」，再点「拉取模型列表」）');
 
-  const candidates = [base + '/models'];
-  if (!/\/v\d+/i.test(base)) candidates.push(base + '/v1/models');
-
-  let lastErr = '';
-  for (const url of candidates) {
+  const attempts = [];
+  for (const url of candidateUrls(base)) {
+    let r;
     try {
-      const r = await fetch(url, {
+      r = await fetch(url, {
         method: 'GET',
         headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },
         signal: AbortSignal.timeout(20000),
       });
-      if (!r.ok) {
-        lastErr = `${r.status} ${(await r.text()).slice(0, 200)}`;
-        continue;
-      }
-      const j = await r.json();
-      const raw = Array.isArray(j.data) ? j.data : (Array.isArray(j.models) ? j.models : []);
-      const ids = raw.map((m) => (typeof m === 'string' ? m : (m.id || m.name || ''))).filter(Boolean).map((s) => s.replace(/^models\//, ''));
-      if (ids.length) {
-        // 把明显非对话的排后面，方便挑选（不过滤掉，用户可选）
-        const rank = (s) => (/embed|tts|speech|whisper|bge-|rerank|image|embedding/i.test(s) ? 1 : 0);
-        return [...new Set(ids)].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
-      }
-      lastErr = '接口返回的模型列表为空';
     } catch (e) {
-      lastErr = e.message || String(e);
+      attempts.push({ url, code: errCode(e), message: String(e.message || e) });
+      continue;
     }
+    const text = await r.text().catch(() => '');
+    if (!r.ok) {
+      attempts.push({ url, status: r.status, body: text.slice(0, 160) });
+      continue;
+    }
+    let j = null;
+    try { j = JSON.parse(text); } catch { attempts.push({ url, status: r.status, code: 'BAD_JSON' }); continue; }
+    const raw = Array.isArray(j.data) ? j.data : (Array.isArray(j.models) ? j.models : (Array.isArray(j) ? j : []));
+    const ids = raw.map((m) => (typeof m === 'string' ? m : (m.id || m.name || m.model || '')))
+      .filter(Boolean).map((s) => String(s).replace(/^models\//, ''));
+    if (!ids.length) { attempts.push({ url, status: r.status, code: 'EMPTY' }); continue; }
+    const rank = (s) => (/embed|tts|speech|whisper|bge-|rerank|image|embedding/i.test(s) ? 1 : 0);
+    return [...new Set(ids)].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
   }
-  throw new Error('拉取模型失败：' + lastErr);
+
+  const best = attempts.find((a) => a.status) || attempts[0] || {};
+  const hint = explain(best);
+  const detail = attempts.map((a) => `${a.url} → ${a.status ? 'HTTP ' + a.status + (a.code === 'EMPTY' ? '（没有模型）' : '') : (a.code || a.message)}`).join('；');
+  throw new Error(`${hint}。已尝试：${detail}`);
 }
 
 async function chat(cfg, messages, model) {
-  const bases = [normBase(cfg.baseUrl)];
-  if (bases[0] && !/\/v\d+/i.test(bases[0])) bases.push(bases[0] + '/v1');
+  if (!normBase(cfg.baseUrl)) throw new Error('请先填写接口地址（Base URL）');
+  if (!cfg.apiKey) throw new Error('请先填写 API Key');
   let lastErr = '';
-  for (const b of bases) {
+  for (const b of baseCandidates(cfg.baseUrl)) {
     const url = b + '/chat/completions';
-    const r = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.apiKey}` },
-      body: JSON.stringify({ model: model || cfg.model, messages, temperature: 0.2, max_tokens: 1500 }),
-      signal: AbortSignal.timeout(90000),
-    });
+    let r;
+    try {
+      r = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.apiKey}` },
+        body: JSON.stringify({ model: model || cfg.model, messages, temperature: 0.2, max_tokens: 1500 }),
+        signal: AbortSignal.timeout(90000),
+      });
+    } catch (e) {
+      const code = errCode(e);
+      lastErr = `${explain({ code, message: String(e.message || e) }, 'chat')}（${url}）`;
+      continue;
+    }
     if (r.ok) {
       const j = await r.json();
       return j.choices?.[0]?.message?.content || '';
     }
-    lastErr = `AI 服务商返回 ${r.status}: ${(await r.text()).slice(0, 300)}`;
-    if (r.status !== 404) break;
+    const body = (await r.text().catch(() => '')).slice(0, 300);
+    lastErr = `${explain({ status: r.status, body }, 'chat')}（HTTP ${r.status} ${url}）${body ? '：' + body : ''}`;
   }
-  throw new Error(lastErr);
+  throw new Error(lastErr || '调用失败：所有候选地址都不可用');
 }
 
 const SYS = `你是饮食记录助手。把用户描述的一餐或几条食物转成 JSON 数组，每个元素：
@@ -137,9 +215,17 @@ function guessMeal(h) {
   return 'dinner';
 }
 
-export async function aiTest() {
-  const cfg = aiConfig();
-  if (!cfg.baseUrl || !cfg.apiKey || !cfg.model) throw new Error('配置不完整');
+export async function aiTest(overrides = {}) {
+  const saved = aiConfig();
+  const cfg = {
+    baseUrl: (overrides.baseUrl || '').trim() || saved.baseUrl,
+    apiKey: (overrides.apiKey || '').trim() || saved.apiKey,
+    model: (overrides.model || '').trim() || saved.model,
+    visionModel: (overrides.visionModel || '').trim() || saved.visionModel,
+  };
+  if (!cfg.baseUrl) throw new Error('请先填写接口地址（Base URL）');
+  if (!cfg.apiKey) throw new Error('请先填写 API Key');
+  if (!cfg.model) throw new Error('请先填写或选择文本模型');
   const out = await chat(cfg, [{ role: 'user', content: '回复：ok' }]);
   return out.slice(0, 50);
 }
