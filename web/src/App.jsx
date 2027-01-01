@@ -55,11 +55,13 @@ export default function App() {
   return (
     <div className="app">
       <div className="page">
-        {tab === 'home' && <Home go={go} />}
-        {tab === 'stats' && <Stats />}
-        {tab === 'add' && <Add go={go} />}
-        {tab === 'notes' && <Notes />}
-        {tab === 'settings' && <Settings user={user} onLogout={() => { setToken(''); setUser(null); }} />}
+        <ErrorBoundary key={tab} onReset={() => go('home')}>
+          {tab === 'home' && <Home go={go} />}
+          {tab === 'stats' && <Stats />}
+          {tab === 'add' && <Add go={go} />}
+          {tab === 'notes' && <Notes />}
+          {tab === 'settings' && <Settings user={user} onLogout={() => { setToken(''); setUser(null); }} />}
+        </ErrorBoundary>
       </div>
       <nav className="tabbar">
         {TABS.map((t) => (
@@ -124,4 +126,19 @@ function Login({ onOk }) {
       )}
     </div>
   );
+}
+
+class ErrorBoundary extends React.Component {
+  constructor(p) { super(p); this.state = { err: null }; }
+  static getDerivedStateFromError(err) { return { err }; }
+  render() {
+    if (!this.state.err) return this.props.children;
+    return (
+      <div className="card" style={{ marginTop: 30 }}>
+        <h3>页面出错了</h3>
+        <div className="sub" style={{ marginBottom: 12 }}>{String(this.state.err?.message || this.state.err)}</div>
+        <button className="btn sm" onClick={() => { this.setState({ err: null }); this.props.onReset && this.props.onReset(); }}>返回首页</button>
+      </div>
+    );
+  }
 }

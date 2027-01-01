@@ -87,9 +87,9 @@ input, select, textarea { font: inherit; color: inherit; }
 .cand-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
 .cand-grid label { font-size: 11px; color: var(--sub); text-align: center; }
 .cand-grid input { width: 100%; }
-.seg { display: inline-flex; background: var(--line); border-radius: 10px; padding: 3px; gap: 2px; }
-.seg button { padding: 6px 14px; border-radius: 8px; font-size: 13px; color: var(--sub); }
+.seg { display: flex; background: var(--line); border-radius: 10px; padding: 3px; gap: 2px; overflow-x: auto; max-width: 100%; }.seg button { padding: 6px 12px; border-radius: 8px; font-size: 13px; color: var(--sub); white-space: nowrap; flex: none; }
 .seg button.on { background: var(--card); color: var(--blue); font-weight: 600; }
+.preset-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
 .search-list .item { display: flex; justify-content: space-between; align-items: center; padding: 11px 2px; border-top: 1px solid var(--line); cursor: pointer; }
 .search-list .item:first-of-type { border-top: none; }
 
@@ -97,7 +97,9 @@ input, select, textarea { font: inherit; color: inherit; }
 .field { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 11px 2px; border-bottom: 1px solid var(--line); }
 .field:last-child { border-bottom: none; }
 .field label { font-size: 14px; flex: none; }
-.field input, .field select { border: none; outline: none; text-align: right; background: none; width: 100%; max-width: 160px; }
+.field input, .field select { border: 1px solid var(--line); border-radius: 10px; outline: none; text-align: left; background: #f8f9fc; padding: 9px 11px; flex: 1; max-width: 215px; min-width: 0; }
+.field input[type=number] { text-align: right; }
+.field input:focus, .field select:focus { border-color: var(--blue); background: #fff; }
 .field .unit { color: var(--sub); font-size: 13px; }
 
 /* 图表 */

@@ -3,7 +3,15 @@ import { api, setToken, getServer, setServer, isNative } from '../api.js';
 import { hcStatus, hcRequest, hcSync, hcLast } from '../health.js';
 
 const GOALS = [['lose', '减脂'], ['maintain', '保持'], ['gain', '增肌']];
-const ACTS = [[1.2, '久坐少动'], [1.375, '轻度活动'], [1.55, '中度活动'], [1.725, '高强度'], [1.9, '专业训练']];
+const ACTS = [[1.2, '久坐少动'], [1.375, '轻度活动'], [1.5, '中等偏低'], [1.55, '中度活动'], [1.725, '高强度'], [1.9, '专业训练']];;
+
+async function exportJson(path, name) {
+  const data = await api(path);
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+  const a = document.createElement('a');
+  a.href = url; a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
 
 export default function Settings({ user, onLogout }) {
   const [tab, setTab] = useState('me');
@@ -31,8 +39,10 @@ export default function Settings({ user, onLogout }) {
 function Profile() {
   const [p, setP] = useState(null);
   const [msg, setMsg] = useState('');
-  useEffect(() => { api('/api/profile').then(setP).catch(() => {}); }, []);
-  if (!p) return <div className="center">加载中…</div>;
+  const [err, setErr] = useState('');
+  const load = () => api('/api/profile').then((r) => { setP(r); setErr(''); }).catch((e) => setErr(e.message));
+  useEffect(() => { load(); }, []);
+  if (!p) return <div className="card" style={{ textAlign: 'center' }}>{err ? <><div className="err">{err}</div><button className="btn sm" style={{ marginTop: 8 }} onClick={load}>重试</button></> : <span className="sub">加载中…</span>}</div>;
   const set = (k, v) => setP({ ...p, [k]: v });
 
   const save = async (recalc) => {
@@ -87,7 +97,7 @@ function WeightCard({ p, onSaved }) {
   const [kg, setKg] = useState('');
   const [bf, setBf] = useState('');
   const load = () => api('/api/weights?days=30').then(setList).catch(() => {});
-  useEffect(load, []);
+  useEffect(() => { load(); }, []);
   const add = async () => {
     if (!kg) return;
     await api('/api/weights', { method: 'POST', body: { kg: Number(kg), body_fat: bf === '' ? null : Number(bf) } });
@@ -121,9 +131,11 @@ function Ai() {
   const [f, setF] = useState({ baseUrl: '', model: '', visionModel: '', apiKey: '' });
   const [msg, setMsg] = useState('');
   const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
 
-  useEffect(() => { api('/api/ai/config').then((r) => { setC(r); setF({ baseUrl: r.baseUrl, model: r.model, visionModel: r.visionModel, apiKey: '' }); }).catch(() => {}); }, []);
-  if (!c) return <div className="center">加载中…</div>;
+  const load = () => api('/api/ai/config').then((r) => { setC(r); setF({ baseUrl: r.baseUrl, model: r.model, visionModel: r.visionModel, apiKey: '' }); setErr(''); }).catch((e) => setErr(e.message));
+  useEffect(() => { load(); }, []);
+  if (!c) return <div className="card" style={{ textAlign: 'center' }}>{err ? <><div className="err">{err}</div><button className="btn sm" style={{ marginTop: 8 }} onClick={load}>重试</button></> : <span className="sub">加载中…</span>}</div>;
   const set = (k, v) => setF({ ...f, [k]: v });
 
   const PRESETS = [
@@ -158,8 +170,8 @@ function Ai() {
     <>
       <div className="card">
         <h3>服务商预设<small className="hint">{c.ready ? '已配置' : '未配置'}</small></h3>
-        <div className="methods" style={{ gridTemplateColumns: 'repeat(2, 1fr)' }}>
-          {PRESETS.map((x) => <button key={x.t} className="sm" style={{ padding: '10px 8px', fontSize: 13 }} onClick={() => setF({ ...f, baseUrl: x.u, model: x.m, visionModel: x.v })}>{x.t}</button>)}
+        <div className="preset-grid">
+          {PRESETS.map((x) => <button key={x.t} className="btn sm ghost" style={{ padding: '10px 8px', fontSize: 13, textAlign: 'center' }} onClick={() => setF({ ...f, baseUrl: x.u, model: x.m, visionModel: x.v })}>{x.t}</button>)}
         </div>
       </div>
       <div className="card">
@@ -200,7 +212,7 @@ function Data({ user }) {
     catch (e) { setErr(e.message); }
   };
 
-  const base = location.origin;
+  const base = getServer() || location.origin;
   const curl = `curl -X POST ${base}/api/inbox/summary \\
   -H "Authorization: Bearer 你的令牌" \\
   -H "Content-Type: application/json" \\
@@ -251,8 +263,8 @@ function Data({ user }) {
       <div className="card">
         <h3>数据导出</h3>
         <div className="row" style={{ gap: 8 }}>
-          <button className="btn sm ghost grow" onClick={() => window.open('/api/export/day?date=' + new Date().toISOString().slice(0, 10), '_blank')}>导出今日 JSON</button>
-          <button className="btn sm ghost grow" onClick={() => window.open('/api/stats?from=2000-01-01&to=2999-12-31', '_blank')}>导出全部统计</button>
+          <button className="btn sm ghost grow" onClick={() => exportJson('/api/export/day?date=' + new Date().toISOString().slice(0, 10), 'shiguang-day.json').catch((e) => setErr(e.message))}>导出今日 JSON</button>
+          <button className="btn sm ghost grow" onClick={() => exportJson('/api/stats?from=2000-01-01&to=2999-12-31', 'shiguang-stats.json').catch((e) => setErr(e.message))}>导出全部统计</button>
         </div>
         <div className="sub" style={{ marginTop: 10 }}>完整备份直接拷贝 NAS 上的 data 目录即可（含数据库与照片）。</div>
       </div>
