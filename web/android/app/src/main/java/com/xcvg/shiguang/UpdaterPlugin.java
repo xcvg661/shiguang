@@ -30,9 +30,65 @@ public class UpdaterPlugin extends Plugin {
     private volatile int percent = 0;
     private volatile String status = "idle"; // idle | downloading | done | error
     private volatile String err = "";
+    private volatile String latestTag = "";
 
     private File apkFile() {
         return new File(getContext().getCacheDir(), "shiguang-update.apk");
+    }
+
+    private static HttpURLConnection open(String url) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setConnectTimeout(15000);
+        c.setReadTimeout(30000);
+        c.setInstanceFollowRedirects(false);
+        c.setRequestProperty("User-Agent", "Shiguang-App");
+        return c;
+    }
+
+    private static String followForLocation(String startUrl) throws Exception {
+        String u = startUrl;
+        for (int i = 0; i < 6; i++) {
+            HttpURLConnection c = open(u);
+            int code = c.getResponseCode();
+            if (code >= 300 && code < 400) {
+                String loc = c.getHeaderField("Location");
+                c.disconnect();
+                if (loc == null) break;
+                if (loc.startsWith("/")) loc = "https://github.com" + loc;
+                u = loc;
+                continue;
+            }
+            c.disconnect();
+            break;
+        }
+        return u;
+    }
+
+    /**
+     * 用网页跳转（不用 GitHub REST API，避免 60 次/小时 的匿名限流）获取最新 Release 标签和 APK 下载直链。
+     */
+    @PluginMethod
+    public void latest(PluginCall call) {
+        worker.execute(() -> {
+            try {
+                String finalUrl = followForLocation("https://github.com/xcvg661/shiguang/releases/latest");
+                String tag = null;
+                int idx = finalUrl.lastIndexOf("/tag/");
+                if (idx >= 0) tag = finalUrl.substring(idx + 5);
+                if (tag == null || tag.isEmpty() || tag.contains("?")) tag = "v0.4.0";
+                tag = tag.replaceAll("[?#].*$", "").trim();
+                String ver = tag.startsWith("v") ? tag.substring(1) : tag;
+                latestTag = tag;
+                String dl = "https://github.com/xcvg661/shiguang/releases/download/" + tag + "/shiguang-v" + ver + ".apk";
+                JSObject o = new JSObject();
+                o.put("tag", tag);
+                o.put("version", ver);
+                o.put("url", dl);
+                call.resolve(o);
+            } catch (Throwable e) {
+                call.reject("查询失败：" + e.getMessage());
+            }
+        });
     }
 
     private boolean canInstall() {

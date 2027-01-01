@@ -23,20 +23,21 @@ function cmpVersion(a, b) {
   return 0;
 }
 
-// 返回 { current, latest, hasUpdate, url, notes, assetName } 或 { error }
+// 返回 { current, latest, hasUpdate, url } 或 { error }
+// 用原生插件读取 GitHub 网页跳转获取最新 tag（避开 GitHub API 匿名限流），下载地址用固定命名规则拼接
 export async function checkUpdate() {
   const p = updatePlugin();
   if (!p) return { error: '应用内更新只在 Android App 里可用' };
   const info = await currentVersion();
   const cur = info?.versionName || '0.0.0';
-  const r = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: { Accept: 'application/vnd.github+json' } });
-  if (!r.ok) return { error: `查询失败（GitHub 返回 ${r.status}），稍后再试` };
-  const j = await r.json();
-  const asset = (j.assets || []).find((a) => a.name && a.name.endsWith('.apk'));
-  if (!asset) return { error: '最新 Release 里没有找到 APK 安装包' };
-  const latest = String(j.tag_name || '').replace(/^v/, '');
-  const hasUpdate = cmpVersion(latest, cur) > 0;
-  return { current: cur, latest, hasUpdate, url: asset.browser_download_url, notes: j.body || '', assetName: asset.name };
+  try {
+    const r = await p.latest();
+    const latest = r.version || String(r.tag || '').replace(/^v/, '');
+    if (!latest) return { error: '未获取到最新版本号' };
+    return { current: cur, latest, hasUpdate: cmpVersion(latest, cur) > 0, url: r.url, assetName: r.tag };
+  } catch (e) {
+    return { error: String(e?.message || e || '查询失败') };
+  }
 }
 
 // 下载并安装；onProgress(percent) 回调进度（0-100）。resolve 仅表示安装器已调起
