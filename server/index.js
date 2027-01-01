@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import { db, UPLOAD_DIR, getSetting, setSetting } from './db.js';
 import { createUser, verifyUser, createSession, sessionUser, dropSession, tokenUser, newToken, hashPw } from './auth.js';
 import { recognize, aiTest } from './ai.js';
-import { dockerAvailable, canSelfUpdate, selfUpdate, pullImage, lastUpdateError, clearUpdateError, IMAGE, TAG } from './docker.js';
+import { bootstrapMode, latestReleaseTag, prepareUpdate, confirmIfTrying, lastFailure, scheduleSwitchExit } from './selfupdate.mjs';
 
 // 版本比较：a 比 b 新返回 1
 function cmpVer(a, b) {
@@ -420,44 +420,40 @@ async function api(req, res, p, u) {
     }
   }
 
-  // ---------- 系统自更新 ----------
+  // ---------- 系统自更新（包级下载 + 进程内换版本，不依赖 docker.sock） ----------
   if (p === '/api/system/info') {
     need();
-    const can = await canSelfUpdate();
+    const can = bootstrapMode();
     return send(res, 200, {
-      version: process.env.APP_VERSION || 'dev',
-      docker: dockerAvailable(),
+      version: (process.env.APP_VERSION || 'dev').replace(/^v/, ''),
+      mode: can ? 'self' : 'container',
+      docker: false,
       canSelfUpdate: can,
-      image: `${IMAGE}:${TAG}`,
-      lastError: lastUpdateError(),
+      lastError: lastFailure(),
     });
   }
   if (p === '/api/system/check' && M === 'POST') {
     need();
-    let latest = '';
-    try {
-      const r = await fetch('https://github.com/xcvg661/shiguang/releases/latest', { redirect: 'manual', signal: AbortSignal.timeout(12000) });
-      const loc = r.headers.get('location') || '';
-      const m3 = /\/tag\/([^/?#]+)/.exec(loc);
-      if (m3) latest = m3[1].replace(/^v/, '');
-    } catch { /* 网络不可达时下方报错 */ }
-    if (!latest) return send(res, 200, { error: '无法访问 GitHub 查询最新版本，请检查 NAS 的网络' });
+    let tag = '';
+    try { tag = await latestReleaseTag(); }
+    catch { return send(res, 200, { error: '无法访问 GitHub 查询最新版本，请检查 NAS 网络' }); }
+    const latest = tag.replace(/^v/, '');
     const cur = (process.env.APP_VERSION || 'dev').replace(/^v/, '');
     return send(res, 200, {
       current: cur,
       latest,
       hasUpdate: cmpVer(latest, cur) > 0,
-      canSelfUpdate: await canSelfUpdate(),
+      canSelfUpdate: bootstrapMode(),
     });
   }
   if (p === '/api/system/update' && M === 'POST') {
     const x = need();
     if (!x.is_admin) throw new Error('需要管理员');
-    if (!(await canSelfUpdate())) throw new Error('当前容器没有挂载 Docker socket，请在 NAS 上执行 docker compose pull && docker compose up -d');
-    clearUpdateError();
-    await pullImage();
-    const r = await selfUpdate();
-    return send(res, 200, { ok: 1, ...r });
+    const b = await readBody(req).catch(() => ({}));
+    const r = await prepareUpdate(b && b.version);
+    send(res, 200, { ok: 1, target: r.target, message: `已准备 v${r.target}，正在切换并重启服务（约几秒）` });
+    scheduleSwitchExit(server);
+    return;
   }
 
   // ---------- 统计 / 导出 ----------
@@ -547,4 +543,8 @@ function syncLegacyFromSeries(userId) {
   for (const d of new Set([...Object.keys(st), ...Object.keys(ac)])) upA.run(userId, d, st[d] != null ? Math.round(st[d]) : null, ac[d] != null ? Math.round(ac[d]) : null);
 }
 
-server.listen(PORT, () => console.log(`食光 server on http://0.0.0.0:${PORT}`));
+server.listen(PORT, () => {
+  console.log(`食光 server on http://0.0.0.0:${PORT} (version ${(process.env.APP_VERSION || 'dev').replace(/^v/, '')})`);
+  // 试运行版本启动并监听成功后确认升级；若之前有失败记录且当前跑的是镜像版本则保留失败原因供 UI 展示
+  if (confirmIfTrying()) console.log('[selfupdate] 新版本已确认，升级完成');
+});

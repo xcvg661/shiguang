@@ -39,22 +39,21 @@ docker compose up -d --build
 
 ## 更新
 
-### 在 App 里一键更新服务器（v0.5.0 起）
+### 在 App 里一键更新服务器（v0.7.0 起，参照 NextTodo 免 Docker 方案）
 
-设置 → 连接与更新：
+设置 → 连接与更新 → 「服务器更新」：
 
-- **检查服务器更新**：对比 GitHub 最新 Release，有新版就提示
-- **一键更新服务器**：App 拉取公开镜像 `ghcr.io/xcvg661/shiguang-app:latest`，用新镜像重建自身容器并重启，约 20–60 秒后页面自动刷新，数据不变
+- **检查服务器更新**：查询 GitHub 最新 Release 版本号
+- **一键更新服务器**：只下载几百 KB 的程序更新包（`server/` + 网页）并做 SHA-256 校验，**升级前自动备份数据库**，随后由内置守护进程在原容器内切换代码并重启服务；新版本启动失败会**自动恢复数据库备份并退回旧版本**
+- **不需要 docker.sock、不重建容器、不操作 Docker**，数据在挂载目录里不动
+- App 更新包与网页也随 Release 提供（`shiguang-server-<版本>.tar.gz` + `SHA256SUMS.txt`）
 
-这个能力靠容器挂载 Docker socket 实现，compose 里要有：
+`docker-compose.yml` 不需要任何特殊挂载：
 
 ```yaml
 volumes:
   - ./data:/data
-  - /var/run/docker.sock:/var/run/docker.sock
 ```
-
-没有这个挂载时，卡片会提示改用命令行更新。App 内更新只用管理员账号可行。
 
 ### 命令行更新
 
@@ -63,14 +62,16 @@ docker compose pull
 docker compose up -d
 ```
 
-镜像公开，不需要登录。`latest` 只跟随正式发版标签（`v*`），main 上的开发构建不会抢 `latest`。
+镜像公开，不需要登录。`latest` 只跟随正式发版标签（`v*`）。如果手动升级到了比数据目录里下载过的版本更新的镜像，启动时会自动使用镜像里的版本并清理旧目录。
+
+
 
 
 
 
 ## Android App（APK）
 
-到 [Releases](https://github.com/xcvg661/shiguang/releases/latest) 下载 `shiguang-v0.6.0.apk` 安装（Android 8.0+，需允许"安装未知来源应用"）。仓库为公开，下载不需要登录。
+到 [Releases](https://github.com/xcvg661/shiguang/releases/latest) 下载 `shiguang-v0.7.0.apk` 安装（Android 8.0+，需允许"安装未知来源应用"）。仓库为公开，下载不需要登录。
 
 ## 界面与功能说明
 

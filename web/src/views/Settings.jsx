@@ -371,7 +371,10 @@ function ServerUpdate() {
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
 
-  const load = () => api('/api/system/info').then((r) => { setInfo(r); if (r.lastError) setErr('上次更新失败：' + r.lastError.split('\n')[0]); }).catch((e) => setErr(e.message));
+  const load = () => api('/api/system/info').then((r) => {
+    setInfo(r);
+    if (r.lastError) setErr(`上次更新失败已自动回退（${r.lastError.version || ''}）：${r.lastError.reason || '原因未知'}`);
+  }).catch((e) => setErr(e.message));
   useEffect(() => { load(); }, []);
 
   const check = async () => {
@@ -386,17 +389,19 @@ function ServerUpdate() {
   };
 
   const doUpdate = async () => {
-    if (!confirm('将从 GitHub 拉取新镜像并重启服务器（约 20-60 秒），期间页面会断开。数据不受影响，继续吗？')) return;
-    setState('updating'); setMsg('正在拉取新镜像…'); setErr('');
-    const before = info?.version || '';
-    try { await api('/api/system/update', { method: 'POST' }); }
-    catch (e) { setErr('更新失败：' + e.message); setState('error'); setMsg(''); return; }
-    setMsg('镜像已拉取，正在重启服务器…');
+    if (!confirm('将从 GitHub 下载新版本程序包（自动备份数据库，失败自动回退），切换时服务短暂中断几秒。继续吗？')) return;
+    setState('updating'); setMsg('正在下载并校验新版本…'); setErr('');
+    let targetVer = '';
+    try {
+      const r = await api('/api/system/update', { method: 'POST' });
+      targetVer = r.target || '';
+    } catch (e) { setErr('更新失败：' + e.message); setState('error'); setMsg(''); return; }
+    setMsg(`v${targetVer} 已下载备份完成，正在切换重启（几秒）…`);
     const t0 = Date.now();
     const timer = setInterval(async () => {
       if (Date.now() - t0 > 180000) {
         clearInterval(timer);
-        setErr('更新超时，请手动刷新页面确认；若服务未起来请在 NAS 上执行 docker compose up -d');
+        setErr('更新超时，请刷新页面确认服务器状态');
         setState('error');
         return;
       }
@@ -404,15 +409,21 @@ function ServerUpdate() {
         const r = await fetch((getServer() || '') + '/api/system/info', { headers: { Authorization: 'Bearer ' + (getToken() || '') } });
         if (!r.ok) return;
         const j = await r.json();
-        if (j.version && j.version !== before) {
+        if (j.version === targetVer) {
           clearInterval(timer);
           setMsg(`已更新到 v${j.version}，即将刷新页面…`);
-          setTimeout(() => location.reload(), 1200);
+          setTimeout(() => location.reload(), 1000);
+        } else if (Date.now() - t0 > 12000) {
+          // 服务已恢复但版本仍是旧的 → 说明新版本启动失败已自动回滚
+          clearInterval(timer);
+          const reason = j.lastError?.reason ? `：${j.lastError.reason}` : '';
+          setErr(`已自动回退到 v${j.version}（新版本未能启动${reason}）`);
+          setState('error');
         } else {
           setMsg('服务器已重新上线，确认版本中…');
         }
       } catch { /* 等下次轮询 */ }
-    }, 3000);
+    }, 2000);
   };
 
   if (!info) return <div className="card"><h3>服务器更新</h3><div className="sub">{err || '加载中…'}</div></div>;
@@ -420,12 +431,9 @@ function ServerUpdate() {
   return (
     <div className="card">
       <h3>服务器更新<small className="hint">NAS 上的食光后端</small></h3>
-      <div className="sub">当前版本 v{info.version}</div>
-      {info.canSelfUpdate && <div className="sub">镜像 {info.image} · 已挂载 Docker socket，可在 App 内直接更新</div>}
+      <div className="sub">当前版本 v{info.version} · {info.canSelfUpdate ? '支持 App 内一键更新（免 Docker 权限）' : '容器模式'}</div>
       {!info.canSelfUpdate && (
-        <div className="sub" style={{ marginTop: 4 }}>
-          当前容器没有挂载 Docker socket，无法在 App 内更新。在 compose 里加一行 <code>/var/run/docker.sock:/var/run/docker.sock</code>，或手动执行 docker compose pull && docker compose up -d。
-        </div>
+        <div className="sub" style={{ marginTop: 4 }}>当前服务不是通过内置入口启动，请更新容器一次后即可在 App 内更新：在 NAS 上执行 docker compose pull && docker compose up -d。</div>
       )}
       {msg && <div className="sub" style={{ marginTop: 8, color: state === 'has' ? 'var(--blue)' : undefined }}>{msg}</div>}
       {err && <div className="err" style={{ marginTop: 6 }}>{err}</div>}
