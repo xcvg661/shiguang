@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { api, setToken, getServer, setServer, isNative } from '../api.js';
+import { api, setToken, getToken, getServer, setServer, isNative } from '../api.js';
 import { hcStatus, hcRequest, hcSync, hcLast } from '../health.js';
 import { checkUpdate, currentVersion, updatePlugin } from '../updater.js';
 import UpdateSheet from './Update.jsx';
@@ -21,9 +21,9 @@ export default function Settings({ user, onLogout }) {
   return (
     <div>
       <div className="seg" style={{ marginBottom: 12 }}>
-        {[['me', '我的档案'], ['ai', 'AI 服务'], ['data', '数据与接入'], ['conn', '连接']].map(([k, t]) => (
-          <button key={k} className={k === tab ? 'on' : ''} onClick={() => setTab(k)}>{t}</button>
-        ))}
+        {[['me', '我的档案'], ['ai', 'AI 服务'], ['data', '数据与接入'], ['conn', '连接与更新']].map(([k, t]) => (
+        <button key={k} className={k === tab ? 'on' : ''} onClick={() => setTab(k)}>{t}</button>
+      ))}
       </div>
       {tab === 'me' && <Profile />}
       {tab === 'ai' && <Ai />}
@@ -358,6 +358,91 @@ function Data({ user }) {
 
 function Connect() {
   const native = isNative();
+  return (
+    <>
+      <ServerUpdate />
+      <HealthConnect native={native} />
+    </>
+  );
+}
+
+// 服务端（NAS 上的 Docker 容器）自更新
+function ServerUpdate() {
+  const [info, setInfo] = useState(null);
+  const [state, setState] = useState('idle'); // idle | has | updating | error
+  const [msg, setMsg] = useState('');
+  const [err, setErr] = useState('');
+
+  const load = () => api('/api/system/info').then((r) => { setInfo(r); if (r.lastError) setErr('上次更新失败：' + r.lastError.split('\n')[0]); }).catch((e) => setErr(e.message));
+  useEffect(() => { load(); }, []);
+
+  const check = async () => {
+    setMsg('检查中…'); setErr(''); setState('idle');
+    try {
+      const r = await api('/api/system/check', { method: 'POST' });
+      if (r.error) { setErr(r.error); setMsg(''); return; }
+      setInfo((s) => ({ ...(s || {}), canSelfUpdate: r.canSelfUpdate, latest: r.latest }));
+      if (r.hasUpdate) { setState('has'); setMsg(`发现新版本 v${r.latest}（当前 v${r.current}）`); }
+      else setMsg(`已是最新版本（v${r.current}）`);
+    } catch (e) { setErr(e.message); setMsg(''); }
+  };
+
+  const doUpdate = async () => {
+    if (!confirm('将从 GitHub 拉取新镜像并重启服务器（约 20-60 秒），期间页面会断开。数据不受影响，继续吗？')) return;
+    setState('updating'); setMsg('正在拉取新镜像…'); setErr('');
+    const before = info?.version || '';
+    try { await api('/api/system/update', { method: 'POST' }); }
+    catch (e) { setErr('更新失败：' + e.message); setState('error'); setMsg(''); return; }
+    setMsg('镜像已拉取，正在重启服务器…');
+    const t0 = Date.now();
+    const timer = setInterval(async () => {
+      if (Date.now() - t0 > 180000) {
+        clearInterval(timer);
+        setErr('更新超时，请手动刷新页面确认；若服务未起来请在 NAS 上执行 docker compose up -d');
+        setState('error');
+        return;
+      }
+      try {
+        const r = await fetch((getServer() || '') + '/api/system/info', { headers: { Authorization: 'Bearer ' + (getToken() || '') } });
+        if (!r.ok) return;
+        const j = await r.json();
+        if (j.version && j.version !== before) {
+          clearInterval(timer);
+          setMsg(`已更新到 v${j.version}，即将刷新页面…`);
+          setTimeout(() => location.reload(), 1200);
+        } else {
+          setMsg('服务器已重新上线，确认版本中…');
+        }
+      } catch { /* 等下次轮询 */ }
+    }, 3000);
+  };
+
+  if (!info) return <div className="card"><h3>服务器更新</h3><div className="sub">{err || '加载中…'}</div></div>;
+
+  return (
+    <div className="card">
+      <h3>服务器更新<small className="hint">NAS 上的食光后端</small></h3>
+      <div className="sub">当前版本 v{info.version}</div>
+      {info.canSelfUpdate && <div className="sub">镜像 {info.image} · 已挂载 Docker socket，可在 App 内直接更新</div>}
+      {!info.canSelfUpdate && (
+        <div className="sub" style={{ marginTop: 4 }}>
+          当前容器没有挂载 Docker socket，无法在 App 内更新。在 compose 里加一行 <code>/var/run/docker.sock:/var/run/docker.sock</code>，或手动执行 docker compose pull && docker compose up -d。
+        </div>
+      )}
+      {msg && <div className="sub" style={{ marginTop: 8, color: state === 'has' ? 'var(--blue)' : undefined }}>{msg}</div>}
+      {err && <div className="err" style={{ marginTop: 6 }}>{err}</div>}
+      {state === 'updating' && <div className="bar" style={{ marginTop: 10 }}><i style={{ width: '60%', background: 'var(--blue)' }} /></div>}
+      <div className="row" style={{ gap: 8, marginTop: 12 }}>
+        <button className="btn ghost sm grow" disabled={state === 'updating'} onClick={check}>检查服务器更新</button>
+        {(state === 'has' || state === 'error') && info.canSelfUpdate && (
+          <button className="btn sm grow" disabled={state === 'updating'} onClick={doUpdate}>一键更新服务器</button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function HealthConnect({ native }) {
   const [srv, setSrv] = useState(getServer());
   const [st, setSt] = useState(null);
   const [msg, setMsg] = useState('');

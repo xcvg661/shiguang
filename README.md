@@ -37,31 +37,48 @@ docker compose up -d --build
 > 4. `docker compose up -d`，等容器起来后访问 `http://NAS_IP:8787` 验证能打开登录页
 > 5. 注册第一个账号，它会自动成为管理员
 
-## 更新（不用重新构建）
+## 更新
 
-代码推送到 GitHub 后，GitHub Actions 会自动构建镜像并发布到公开镜像仓库 `ghcr.io/xcvg661/shiguang-app:latest`。**NAS 拉取不需要任何登录**，直接：
+### 在 App 里一键更新服务器（v0.5.0 起）
+
+设置 → 连接与更新：
+
+- **检查服务器更新**：对比 GitHub 最新 Release，有新版就提示
+- **一键更新服务器**：App 拉取公开镜像 `ghcr.io/xcvg661/shiguang-app:latest`，用新镜像重建自身容器并重启，约 20–60 秒后页面自动刷新，数据不变
+
+这个能力靠容器挂载 Docker socket 实现，compose 里要有：
+
+```yaml
+volumes:
+  - ./data:/data
+  - /var/run/docker.sock:/var/run/docker.sock
+```
+
+没有这个挂载时，卡片会提示改用命令行更新。App 内更新只用管理员账号可行。
+
+### 命令行更新
 
 ```bash
 docker compose pull
 docker compose up -d
 ```
 
-也可以直接发给 NAS 上的 AI：
+镜像公开，不需要登录。`latest` 只跟随正式发版标签（`v*`），main 上的开发构建不会抢 `latest`。
 
-> 帮我把 NAS 上的食光容器更新/切换为拉取公开镜像：进入食光的 compose 项目目录（或飞牛 Docker 界面的 Compose 项目），把 compose 里的 `image` 改为 `ghcr.io/xcvg661/shiguang-app:latest` 并删掉 `build: .` 一行，保持端口、卷映射、环境变量不变；然后执行 `docker compose pull && docker compose up -d`（不需要登录）。最后访问 `http://127.0.0.1:8787/api/config` 确认正常，并告诉我当前镜像标签。数据目录不要动。
 
 
 
 ## Android App（APK）
 
-到 [Releases](https://github.com/xcvg661/shiguang/releases/latest) 下载 `shiguang-v0.4.1.apk` 安装（Android 8.0+，需允许"安装未知来源应用"）。仓库为公开，下载不需要登录。
+到 [Releases](https://github.com/xcvg661/shiguang/releases/latest) 下载 `shiguang-v0.5.0.apk` 安装（Android 8.0+，需允许"安装未知来源应用"）。仓库为公开，下载不需要登录。
 
-### 应用内自动更新（v0.4.1 起）
+### 应用内自动更新
 
 - App 打开时会自动查询 GitHub 最新 Release（走网页跳转，不受 API 限流影响），发现新版本弹出更新提示（每天最多提示一次）
 - 在弹窗里点「立即更新」，App 会自动下载 APK（有进度条）并调起系统安装界面，点「安装」即可覆盖升级，数据不丢
 - 也可在 设置 → 应用更新 → 检查更新 手动检查；旁边显示当前版本号
-- 首次安装 v0.4.1 需手动覆盖一次，之后的版本都可以在 App 里直接升
+- **服务器也能在 App 内更新**：设置 → 连接与更新 → 检查服务器更新 / 一键更新服务器
+- 首次安装 v0.5.0 需手动覆盖一次，之后的版本都可以在 App 里直接升
 
 
 

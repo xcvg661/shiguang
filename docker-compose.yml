@@ -1,6 +1,7 @@
 services:
   shiguang:
-    # 默认直接拉 GitHub 上构建好的公开镜像：更新只需 docker compose pull && docker compose up -d
+    # 公开镜像；更新可直接在 App 内点「检查更新服务器」，
+    # 也可在 NAS 上 docker compose pull && docker compose up -d
     image: ghcr.io/xcvg661/shiguang-app:latest
     build: .
     container_name: shiguang
@@ -8,6 +9,8 @@ services:
       - "${PORT:-8787}:8787"
     volumes:
       - ./data:/data
+      # 挂载 Docker socket：App 内一键更新服务器靠它拉镜像并重建自身
+      - /var/run/docker.sock:/var/run/docker.sock
     environment:
       - AI_BASE_URL=${AI_BASE_URL:-}
       - AI_API_KEY=${AI_API_KEY:-}

@@ -5,6 +5,19 @@ import crypto from 'node:crypto';
 import { db, UPLOAD_DIR, getSetting, setSetting } from './db.js';
 import { createUser, verifyUser, createSession, sessionUser, dropSession, tokenUser, newToken, hashPw } from './auth.js';
 import { recognize, aiTest } from './ai.js';
+import { dockerAvailable, canSelfUpdate, selfUpdate, pullImage, lastUpdateError, clearUpdateError, IMAGE, TAG } from './docker.js';
+
+// 版本比较：a 比 b 新返回 1
+function cmpVer(a, b) {
+  const pa = String(a || '0').split('.').map((x) => parseInt(x, 10) || 0);
+  const pb = String(b || '0').split('.').map((x) => parseInt(x, 10) || 0);
+  if (String(b) === 'dev') return 1;
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d !== 0) return d > 0 ? 1 : -1;
+  }
+  return 0;
+}
 
 const PORT = Number(process.env.PORT || 8787);
 const WEB_DIR = path.join(import.meta.dirname, '..', 'web', 'dist');
@@ -346,6 +359,46 @@ async function api(req, res, p, u) {
         .run(x.id, date, n(b.steps), n(b.active_kcal));
       return send(res, 200, { ok: 1 });
     }
+  }
+
+  // ---------- 系统自更新 ----------
+  if (p === '/api/system/info') {
+    need();
+    const can = await canSelfUpdate();
+    return send(res, 200, {
+      version: process.env.APP_VERSION || 'dev',
+      docker: dockerAvailable(),
+      canSelfUpdate: can,
+      image: `${IMAGE}:${TAG}`,
+      lastError: lastUpdateError(),
+    });
+  }
+  if (p === '/api/system/check' && M === 'POST') {
+    need();
+    let latest = '';
+    try {
+      const r = await fetch('https://github.com/xcvg661/shiguang/releases/latest', { redirect: 'manual', signal: AbortSignal.timeout(12000) });
+      const loc = r.headers.get('location') || '';
+      const m3 = /\/tag\/([^/?#]+)/.exec(loc);
+      if (m3) latest = m3[1].replace(/^v/, '');
+    } catch { /* 网络不可达时下方报错 */ }
+    if (!latest) return send(res, 200, { error: '无法访问 GitHub 查询最新版本，请检查 NAS 的网络' });
+    const cur = (process.env.APP_VERSION || 'dev').replace(/^v/, '');
+    return send(res, 200, {
+      current: cur,
+      latest,
+      hasUpdate: cmpVer(latest, cur) > 0,
+      canSelfUpdate: await canSelfUpdate(),
+    });
+  }
+  if (p === '/api/system/update' && M === 'POST') {
+    const x = need();
+    if (!x.is_admin) throw new Error('需要管理员');
+    if (!(await canSelfUpdate())) throw new Error('当前容器没有挂载 Docker socket，请在 NAS 上执行 docker compose pull && docker compose up -d');
+    clearUpdateError();
+    await pullImage();
+    const r = await selfUpdate();
+    return send(res, 200, { ok: 1, ...r });
   }
 
   // ---------- 统计 / 导出 ----------
