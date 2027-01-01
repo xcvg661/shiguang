@@ -58,7 +58,7 @@ export default function App() {
     let running = false;
     const run = async () => {
       if (running) return; running = true;
-      try { const st = await hcStatus(); if (st.status === 'available' && st.granted) await hcSync(); } catch { /* 静默 */ }
+      try { const st = await hcStatus(); if (st.status === 'available' && (st.grantedCount > 0 || st.granted)) await hcSync(30); } catch { /* 静默 */ }
       running = false;
     };
     run();

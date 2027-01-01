@@ -70,7 +70,24 @@ docker compose up -d
 
 ## Android App（APK）
 
-到 [Releases](https://github.com/xcvg661/shiguang/releases/latest) 下载 `shiguang-v0.5.0.apk` 安装（Android 8.0+，需允许"安装未知来源应用"）。仓库为公开，下载不需要登录。
+到 [Releases](https://github.com/xcvg661/shiguang/releases/latest) 下载 `shiguang-v0.6.0.apk` 安装（Android 8.0+，需允许"安装未知来源应用"）。仓库为公开，下载不需要登录。
+
+## 界面与功能说明
+
+- **应用更新入口唯一**：手机 App 的「检查更新」只在 设置 → 连接与更新 里；其它设置标签下不再重复出现
+- **Health Connect**：支持 24 类指标（睡眠含深睡/浅睡/REM/清醒分期、心率、静息心率、HRV、血氧、呼吸频率、体温、皮肤温度、血压、体重、体脂、瘦体重、骨量、身体水分、基础代谢、身高、VO2max、步数、活动/总消耗、距离、楼层、运动记录）。支持「取消授权」（撤销全部权限）和「系统权限页」（逐项勾选）。数据在「趋势 → 健康指标」按组展示，带趋势小图
+- **每日总结收纳**：按分类（预设 每日总结 / 工作 / 健康 / 日报，也可自定义分类名）、按月文件夹折叠收纳；支持分类筛选、关键词搜索、最新/最早排序、「按月收纳 / 平铺」切换；详情里可改分类和标题
+
+### 外部推送每日总结的接口（带分类）
+
+```bash
+curl -X POST http://NAS地址:8787/api/inbox/summary \
+  -H "Authorization: Bearer 令牌" \
+  -H "Content-Type: application/json" \
+  -d '{"date":"2027-01-02","title":"工作总结","category":"工作","content":"## 工作\n- 完成了 A 模块"}'
+```
+
+`category` 可填 `每日总结`（或 `general`）、`工作`（或 `work`）、`健康`（或 `health`）、`日报`（或 `daily_report`），也支持任意自定义分类名。不传时会按标题和内容关键词自动归类。
 
 ### 应用内自动更新
 
@@ -78,12 +95,12 @@ docker compose up -d
 - 在弹窗里点「立即更新」，App 会自动下载 APK（有进度条）并调起系统安装界面，点「安装」即可覆盖升级，数据不丢
 - 也可在 设置 → 应用更新 → 检查更新 手动检查；旁边显示当前版本号
 - **服务器也能在 App 内更新**：设置 → 连接与更新 → 检查服务器更新 / 一键更新服务器
-- 首次安装 v0.5.0 需手动覆盖一次，之后的版本都可以在 App 里直接升
+- 首次安装 v0.6.0 需手动覆盖一次，之后的版本都可以在 App 里直接升（入口：设置 → 连接与更新 → 应用更新）
 
 
 
 1. 首次打开：填 NAS 地址（局域网 `http://192.168.1.10:8787`，外网填 HTTPS 域名）→ 登录
-2. 设置 → 连接 → 授权 Health Connect → 立即同步
+2. 设置 → 连接与更新 → 授权 Health Connect → 立即同步
 3. 之后打开 App 或回到前台，会自动读取最近 30 天的 Health Connect 数据
 
 - 读取：体重、体脂、步数、活动消耗（体脂秤 / 手表写进 Health Connect 的数据）
@@ -107,7 +124,7 @@ curl -X POST http://NAS地址:8787/api/inbox/summary \
   -d '{"date":"2026-12-31","title":"今日总结","content":"## 饮食\n摄入 1850 kcal，蛋白质达标。"}'
 ```
 
-content 支持 Markdown。总结会出现在首页卡片和"总结"页。
+content 支持 Markdown。总结会出现在首页卡片和"总结"页（按分类、按月收纳）。想指定分类可加 `"category":"工作"` 等。
 
 ## 本地开发
 

@@ -82,6 +82,16 @@ create table if not exists activity (
   updated_at text default (datetime('now')),
   primary key(user_id, date)
 );
+create table if not exists health_series (
+  user_id integer not null,
+  metric text not null,
+  date text not null,
+  val real,
+  extra text,
+  updated_at text default (datetime('now')),
+  primary key(user_id, metric, date)
+);
+create index if not exists idx_health_user_metric on health_series(user_id, metric, date);
 create table if not exists summaries (
   id integer primary key autoincrement,
   user_id integer not null,
@@ -98,6 +108,10 @@ create table if not exists settings (
 create index if not exists idx_entries_user_date on entries(user_id, date);
 create index if not exists idx_sum_user_date on summaries(user_id, date);
 `);
+
+// 平滑迁移：老库补 category 列
+try { db.exec("ALTER TABLE summaries ADD COLUMN category TEXT DEFAULT '每日总结'"); } catch { /* 已存在 */ }
+try { db.exec("UPDATE summaries SET category='每日总结' WHERE category IS NULL OR category=''"); } catch { /* 忽略 */ }
 
 export function getSetting(key) {
   const r = db.prepare('select value from settings where key=?').get(key);

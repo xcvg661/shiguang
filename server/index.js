@@ -174,7 +174,7 @@ async function api(req, res, p, u) {
     const entries = db.prepare('select * from entries where user_id=? and date=? order by id').all(x.id, date);
     const profile = db.prepare('select * from profile where user_id=?').get(x.id);
     const w = db.prepare('select * from weights where user_id=? and date=?').get(x.id, date);
-    const summary = db.prepare('select id,title,created_at from summaries where user_id=? and date=? order by id desc limit 1').get(x.id, date);
+    const summary = db.prepare('select id,title,category,created_at from summaries where user_id=? and date=? order by id desc limit 1').get(x.id, date);
     const activity = db.prepare('select * from activity where user_id=? and date=?').get(x.id, date) || null;
     return send(res, 200, { date, entries, totals: totalsOf(x.id, date), profile, weight: w || null, summary: summary || null, activity });
   }
@@ -287,17 +287,24 @@ async function api(req, res, p, u) {
     const b = await readBody(req);
     const date = validDate(b.date) ? b.date : todayStr();
     if (!b.content) throw new Error('content 不能为空');
-    const r = db.prepare('insert into summaries(user_id,date,title,content,source) values(?,?,?,?,?)')
-      .run(x.id, date, String(b.title || '每日总结').slice(0, 60), String(b.content).slice(0, 20000), b.source || 'external');
-    return send(res, 200, { id: Number(r.lastInsertRowid) });
+    const title = String(b.title || '').trim() || defaultTitle(b.category);
+    const cat = normalizeCat(b.category || b.type, title + ' ' + b.content);
+    const r = db.prepare('insert into summaries(user_id,date,title,content,source,category) values(?,?,?,?,?,?)')
+      .run(x.id, date, title.slice(0, 60), String(b.content).slice(0, 20000), b.source || 'external', cat);
+    return send(res, 200, { id: Number(r.lastInsertRowid), category: cat });
   }
   if (p === '/api/summaries') {
     const x = need();
     if (M === 'GET') {
-      const days = Math.min(365, Math.max(1, Number(u.searchParams.get('days') || 30)));
-      const list = db.prepare('select id,date,title,substr(content,1,80) preview,source,created_at from summaries where user_id=? and date >= date(?,?) order by date desc, id desc')
-        .all(x.id, todayStr(), `-${days} day`);
-      return send(res, 200, list);
+      const days = Math.min(3650, Math.max(1, Number(u.searchParams.get('days') || 365)));
+      const cat = (u.searchParams.get('category') || '').trim();
+      const q = (u.searchParams.get('q') || '').trim();
+      let sql = 'select id,date,title,substr(content,1,80) preview,source,category,created_at from summaries where user_id=? and date >= date(?,?)';
+      const args = [x.id, todayStr(), `-${days} day`];
+      if (cat && cat !== '全部') { sql += ' and category=?'; args.push(cat); }
+      if (q) { sql += ' and (title like ? or content like ?)'; args.push(`%${q}%`, `%${q}%`); }
+      sql += ' order by date desc, id desc';
+      return send(res, 200, db.prepare(sql).all(...args));
     }
   }
   m = p.match(/^\/api\/summaries\/(\d+)$/);
@@ -306,7 +313,59 @@ async function api(req, res, p, u) {
     const s = db.prepare('select * from summaries where id=? and user_id=?').get(+m[1], x.id);
     if (!s) throw new Error('不存在');
     if (M === 'GET') return send(res, 200, s);
+    if (M === 'PUT') {
+      const b = await readBody(req);
+      const cat = b.category ? normalizeCat(b.category, '') : s.category;
+      const title = b.title !== undefined ? String(b.title).trim().slice(0, 60) : s.title;
+      const content = b.content !== undefined ? String(b.content).slice(0, 20000) : s.content;
+      const date = validDate(b.date) ? b.date : s.date;
+      db.prepare('update summaries set category=?, title=?, content=?, date=? where id=?').run(cat, title, content, date, s.id);
+      return send(res, 200, { ok: 1, category: cat });
+    }
     if (M === 'DELETE') { db.prepare('delete from summaries where id=?').run(s.id); return send(res, 200, { ok: 1 }); }
+  }
+
+  // ---------- 健康指标（Health Connect 全量指标，按指标+日期存） ----------
+  if (p === '/api/health/sync' && M === 'POST') {
+    const x = need();
+    const b = await readBody(req);
+    const items = Array.isArray(b.items) ? b.items.slice(0, 20000) : [];
+    const up = db.prepare(`insert into health_series(user_id,metric,date,val,extra,updated_at) values(?,?,?,?,?,datetime('now'))
+      on conflict(user_id,metric,date) do update set val=excluded.val, extra=excluded.extra, updated_at=datetime('now')`);
+    let n = 0;
+    db.exec('begin');
+    try {
+      for (const it of items) {
+        if (!it || !it.metric || !validDate(it.date)) continue;
+        const val = typeof it.val === 'number' && isFinite(it.val) ? it.val : null;
+        const extra = it.extra !== undefined && it.extra !== null ? JSON.stringify(it.extra) : null;
+        up.run(x.id, String(it.metric).slice(0, 40), it.date, val, extra);
+        n++;
+      }
+      // 体重/体脂/步数/活动消耗同时同步到原有表，保证首页/趋势/预算照旧可用
+      if (b.syncLegacy !== false) syncLegacyFromSeries(x.id);
+      db.exec('commit');
+    } catch (e) { db.exec('rollback'); throw e; }
+    return send(res, 200, { ok: 1, saved: n });
+  }
+  if (p === '/api/health/series') {
+    const x = need();
+    const days = Math.min(1095, Math.max(1, Number(u.searchParams.get('days') || 90)));
+    const mets = (u.searchParams.get('metrics') || '').split(',').map((s) => s.trim()).filter(Boolean);
+    let sql = 'select metric,date,val,extra from health_series where user_id=? and date >= date(?,?)';
+    const args = [x.id, todayStr(), `-${days} day`];
+    if (mets.length) { sql += ` and metric in (${mets.map(() => '?').join(',')})`; args.push(...mets); }
+    sql += ' order by date asc';
+    const rows = db.prepare(sql).all(...args);
+    const out = {};
+    for (const r of rows) {
+      if (!out[r.metric]) out[r.metric] = [];
+      let extra = null;
+      if (r.extra) { try { extra = JSON.parse(r.extra); } catch { extra = null; } }
+      out[r.metric].push({ date: r.date, val: r.val, extra });
+    }
+    const updated = db.prepare('select max(updated_at) u from health_series where user_id=?').get(x.id).u;
+    return send(res, 200, { series: out, updatedAt: updated });
   }
 
   // ---------- 个人 API 令牌 ----------
@@ -450,6 +509,42 @@ function serveStatic(res, p) {
   if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(WEB_DIR, 'index.html');
   if (!fs.existsSync(file)) return send(res, 200, '食光 server：前端尚未构建（开发模式请用 vite dev）。');
   serveFile(res, file, false);
+}
+
+// 总结分类：预设 每日总结 / 工作 / 健康 / 日报，也允许自定义分类名
+const CAT_MAP = {
+  general: '每日总结', daily: '每日总结', daily_summary: '每日总结', '每日总结': '每日总结',
+  work: '工作', '工作': '工作', '工作日报': '工作',
+  health: '健康', '健康': '健康', '健康总结': '健康',
+  report: '日报', '日报': '日报', '日报总结': '日报',
+};
+function normalizeCat(input, text) {
+  const raw = String(input || '').trim();
+  if (raw) return (CAT_MAP[raw] || raw).slice(0, 20);
+  const t = String(text || '').toLowerCase();
+  if (/工作|project|meeting|review|okr|项目|会议|代码/.test(t)) return '工作';
+  if (/健康|体重|体脂|心率|睡眠|运动|卡路里|health/.test(t)) return '健康';
+  if (/日报|早报|晚报/.test(t)) return '日报';
+  return '每日总结';
+}
+function defaultTitle(cat) {
+  return CAT_MAP[cat] === '工作' ? '工作总结' : CAT_MAP[cat] === '健康' ? '健康总结' : CAT_MAP[cat] === '日报' ? '日报总结' : '每日总结';
+}
+
+// 把 health_series 里的体重/体脂/步数/活动消耗同步到旧表，保证首页、趋势、热量预算照旧工作
+function syncLegacyFromSeries(userId) {
+  const rows = (m) => db.prepare('select date,val from health_series where user_id=? and metric=? and val is not null').all(userId, m);
+  const w = {}, bf = {}, st = {}, ac = {};
+  for (const r of rows('weight')) w[r.date] = r.val;
+  for (const r of rows('body_fat')) bf[r.date] = r.val;
+  for (const r of rows('steps')) st[r.date] = r.val;
+  for (const r of rows('active_kcal')) ac[r.date] = r.val;
+  const upW = db.prepare(`insert into weights(user_id,date,kg,body_fat,source,updated_at) values(?,?,?,?,'health_connect',datetime('now'))
+    on conflict(user_id,date) do update set kg=coalesce(excluded.kg, weights.kg), body_fat=coalesce(excluded.body_fat, weights.body_fat), updated_at=datetime('now')`);
+  for (const d of new Set([...Object.keys(w), ...Object.keys(bf)])) upW.run(userId, d, w[d] ?? null, bf[d] ?? null);
+  const upA = db.prepare(`insert into activity(user_id,date,steps,active_kcal,updated_at) values(?,?,?,?,datetime('now'))
+    on conflict(user_id,date) do update set steps=coalesce(excluded.steps, activity.steps), active_kcal=coalesce(excluded.active_kcal, activity.active_kcal), updated_at=datetime('now')`);
+  for (const d of new Set([...Object.keys(st), ...Object.keys(ac)])) upA.run(userId, d, st[d] != null ? Math.round(st[d]) : null, ac[d] != null ? Math.round(ac[d]) : null);
 }
 
 server.listen(PORT, () => console.log(`食光 server on http://0.0.0.0:${PORT}`));

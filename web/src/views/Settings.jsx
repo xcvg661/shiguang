@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api, setToken, getToken, getServer, setServer, isNative } from '../api.js';
-import { hcStatus, hcRequest, hcSync, hcLast } from '../health.js';
+import { hcStatus, hcRequest, hcRevoke, hcOpenSettings, hcSync, hcLast } from '../health.js';
 import { checkUpdate, currentVersion, updatePlugin } from '../updater.js';
 import UpdateSheet from './Update.jsx';
 
@@ -29,9 +29,6 @@ export default function Settings({ user, onLogout }) {
       {tab === 'ai' && <Ai />}
       {tab === 'data' && <Data user={user} />}
       {tab === 'conn' && <Connect />}
-      <div className="card">
-        <AppUpdate />
-      </div>
       <div className="card">
         <div className="row" style={{ justifyContent: 'space-between' }}>
           <div><b>{user.username}</b>{user.is_admin ? <span className="sub"> · 管理员</span> : ''}</div>
@@ -361,6 +358,7 @@ function Connect() {
   return (
     <>
       <ServerUpdate />
+      {updatePlugin() && <div className="card"><AppUpdate /></div>}
       <HealthConnect native={native} />
     </>
   );
@@ -449,14 +447,15 @@ function HealthConnect({ native }) {
   const [busy, setBusy] = useState(false);
   const [last, setLast] = useState(hcLast());
 
-  useEffect(() => { if (native) hcStatus().then(setSt).catch(() => {}); }, []);
+  const refresh = () => { if (native) hcStatus().then(setSt).catch(() => {}); };
+  useEffect(() => { refresh(); }, []);
 
   const auth = async () => {
     setBusy(true); setMsg('');
     try {
       const r = await hcRequest();
-      setMsg(r.granted ? '已授权' : '部分权限未授予，可以再点一次授权');
-      setSt(await hcStatus());
+      setSt(r);
+      setMsg(`已授权 ${r.grantedCount}/${r.totalCount} 项，可点「立即同步」拉取`);
     } catch (e) { setMsg(String((e && e.message) || e)); }
     setBusy(false);
   };
@@ -464,14 +463,35 @@ function HealthConnect({ native }) {
   const sync = async () => {
     setBusy(true); setMsg('');
     try {
-      const r = await hcSync();
-      setMsg(`同步完成：体重 ${r.weights} 条 · 体脂 ${r.bodyFat} 条 · 步数 ${r.steps} 天 · 活动消耗 ${r.calories} 天`);
+      const r = await hcSync(90);
+      setMsg(`同步完成：共写入 ${r.saved} 条数据，覆盖 ${r.metricCount} 项指标`);
       setLast(hcLast());
     } catch (e) { setMsg(String((e && e.message) || e)); }
     setBusy(false);
   };
 
+  const revoke = async () => {
+    if (!confirm('撤销食光在 Health Connect 的全部读取权限？撤销后将停止自动同步，已同步到 NAS 的数据会保留。')) return;
+    setBusy(true); setMsg('');
+    try {
+      const r = await hcRevoke();
+      setSt(r);
+      setMsg(`已撤销授权（剩余 ${r.grantedCount || 0} 项）`);
+    } catch (e) { setMsg('撤销失败：' + String((e && e.message) || e)); }
+    setBusy(false);
+  };
+
+  const openSettings = async () => {
+    try { await hcOpenSettings(); } catch (e) { setMsg(String((e && e.message) || e)); }
+  };
+
   const label = { available: '可用', update: '需要更新 Health Connect', missing: '未安装 Health Connect', unsupported: '系统不支持', web: '网页版不支持', error: '检测失败' };
+  const NAME = {
+    weight: '体重', body_fat: '体脂', lean_mass: '瘦体重', bone_mass: '骨量', body_water: '身体水分', height: '身高',
+    bmr: '基础代谢', steps: '步数', active_kcal: '活动消耗', total_kcal: '总消耗', distance_km: '距离', floors: '楼层',
+    sleep_min: '睡眠', resting_hr: '静息心率', hr: '心率', hrv: 'HRV', spo2: '血氧', resp_rate: '呼吸频率',
+    temp: '体温', skin_temp: '皮肤温度', bp_sys: '血压(收缩/舒张)', vo2max: '最大摄氧量', exercise_min: '运动记录',
+  };
 
   return (
     <>
@@ -488,22 +508,33 @@ function HealthConnect({ native }) {
       )}
 
       <div className="card">
-        <h3>Health Connect<small className="hint">Android App</small></h3>
+        <h3>Health Connect<small className="hint">Android App · 只读</small></h3>
         {!native ? (
-          <div className="sub">Health Connect 自动同步（体重 / 体脂 / 步数 / 活动消耗）只在 Android App 里可用。安装 APK 后：设置 → 连接 → 授权 Health Connect。</div>
+          <div className="sub">Health Connect 自动同步（睡眠、心率、HRV、血氧、血压、体重、步数、运动等 24 类指标）只在 Android App 里可用。安装 APK 后：设置 → 连接与更新 → 授权 Health Connect。</div>
         ) : (
           <>
-            <div className="sub">状态：{st ? (label[st.status] || st.status) : '检测中…'}</div>
-            {st && st.read && (
-              <div className="sub">已授权：{[['weight', '体重'], ['bodyFat', '体脂'], ['steps', '步数'], ['calories', '活动消耗']].filter(([k]) => st.read[k]).map(([, t]) => t).join('、') || '无'}</div>
+            <div className="sub">状态：{st ? (label[st.status] || st.status) : '检测中…'}
+              {st && st.status === 'available' ? ` · 已授权 ${st.grantedCount || 0}/${st.totalCount || 24} 项权限` : ''}</div>
+            {st && st.perms && (
+              <div className="sub" style={{ marginTop: 6, lineHeight: 1.6 }}>
+                {Object.keys(NAME).filter((k) => st.perms[k]).map((k) => NAME[k]).join('、') || '尚未授予任何权限'}
+              </div>
             )}
             {msg && <div className="sub" style={{ marginTop: 6 }}>{msg}</div>}
-            {last && <div className="sub" style={{ marginTop: 6 }}>上次同步：{new Date(last.at).toLocaleString()} · 体重 {last.weights} 条 · 步数 {last.steps} 天</div>}
+            {last && <div className="sub" style={{ marginTop: 6 }}>上次同步：{new Date(last.at).toLocaleString()} · {last.saved ?? 0} 条 · {last.metricCount ?? '-'} 项指标</div>}
+
             <div className="row" style={{ gap: 8, marginTop: 12 }}>
-              <button className="btn ghost sm grow" disabled={busy} onClick={auth}>授权 Health Connect</button>
+              <button className="btn ghost sm grow" disabled={busy} onClick={auth}>授权</button>
               <button className="btn sm grow" disabled={busy} onClick={sync}>立即同步</button>
             </div>
-            <div className="sub" style={{ marginTop: 10 }}>打开 App 或回到前台时自动读取最近 30 天数据；只读，不写回 Health Connect。</div>
+            <div className="row" style={{ gap: 8, marginTop: 8 }}>
+              <button className="btn sm danger grow" disabled={busy} onClick={revoke}>取消授权</button>
+              <button className="btn ghost sm grow" disabled={busy} onClick={openSettings}>系统权限页</button>
+            </div>
+            <div className="sub" style={{ marginTop: 10 }}>
+              同步范围：睡眠（含深睡/浅睡/REM/清醒分期）、心率、静息心率、HRV、血氧、呼吸频率、体温、皮肤温度、血压、体重、体脂、瘦体重、骨量、身体水分、基础代谢、VO2Max、身高、步数、活动/总消耗、距离、楼层、运动记录。
+              数据在「趋势 → 健康」查看。打开 App 或回到前台会自动同步最近 30 天；只读不写回，可随时点「取消授权」。
+            </div>
           </>
         )}
       </div>

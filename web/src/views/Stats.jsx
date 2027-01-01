@@ -1,16 +1,31 @@
 import React, { useEffect, useState } from 'react';
 import { api, todayLocal, addDays } from '../api.js';
+import HealthData from './HealthData.jsx';
 
 export default function Stats() {
+  const [mode, setMode] = useState('营养');
   const [days, setDays] = useState(14);
   const [data, setData] = useState(null);
   const [profile, setProfile] = useState(null);
 
   useEffect(() => {
+    if (mode !== '营养') return;
     const from = addDays(todayLocal(), -(days - 1));
     Promise.all([api(`/api/stats?from=${from}&to=${todayLocal()}`), api('/api/profile')])
       .then(([s, p]) => { setData(s); setProfile(p); }).catch(() => {});
-  }, [days]);
+  }, [days, mode]);
+
+  if (mode === '健康') {
+    return (
+      <div>
+        <div className="seg" style={{ marginBottom: 12 }}>
+          <button className={mode === '营养' ? 'on' : ''} onClick={() => setMode('营养')}>营养趋势</button>
+          <button className={mode === '健康' ? 'on' : ''} onClick={() => setMode('健康')}>健康指标</button>
+        </div>
+        <HealthData />
+      </div>
+    );
+  }
 
   const target = profile?.kcal_target || 0;
   const rows = data?.days || [];
@@ -31,6 +46,10 @@ export default function Stats() {
 
   return (
     <div>
+      <div className="seg" style={{ marginBottom: 12 }}>
+        <button className={mode === '营养' ? 'on' : ''} onClick={() => setMode('营养')}>营养趋势</button>
+        <button className={mode === '健康' ? 'on' : ''} onClick={() => setMode('健康')}>健康指标</button>
+      </div>
       <div className="seg" style={{ marginBottom: 12 }}>
         {[7, 14, 30, 90].map((d) => <button key={d} className={d === days ? 'on' : ''} onClick={() => setDays(d)}>{d} 天</button>)}
       </div>
