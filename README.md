@@ -79,7 +79,7 @@ docker compose up -d
 
 ## Android App（APK）
 
-到 [Releases](https://github.com/xcvg661/shiguang/releases/latest) 下载 `shiguang-v0.8.6.apk` 安装（Android 8.0+，需允许"安装未知来源应用"）。仓库为公开，下载不需要登录。
+到 [Releases](https://github.com/xcvg661/shiguang/releases/latest) 下载 `shiguang-v0.8.7.apk` 安装（Android 8.0+，需允许"安装未知来源应用"）。仓库为公开，下载不需要登录。
 
 ## 界面与功能说明
 
@@ -125,6 +125,17 @@ App 内 设置 → AI 服务：内置 Kimi / DeepSeek / 通义 / 智谱 / OpenAI
 拉取模型/测试连通直接用表单里填的内容，不必先保存；失败时会明确指出原因（Key 无效 401/403、地址格式不对、域名解析失败、连接超时、证书校验失败、接口没有模型列表等），并列出尝试过的完整地址和每条的失败原因。
 
 ## AI 对话与饮食总结
+
+### Intervals.icu（训练与体能数据）
+
+设置 → **连接与更新 → Intervals.icu**：填 Athlete ID（如 `i778068`）和 API Key，点「测试连接」确认。
+
+- 值在 intervals.icu 网页 → 右上角头像 → **Settings → API** 里（Athlete ID 和 API Key 各一个）
+- 认证方式：HTTP Basic，用户名固定 `API_KEY`，密码填 API Key
+- 接入后，每日简报会额外带上：**CTL 体能 / ATL 疲劳 / TSB 状态 / Ramp**、**睡眠评分与睡眠质量**、**训练记录（项目、时长、平均心率、负荷、强度系数）**、**FTP / 阈值心率**
+- 数据来源分工：睡眠时长与深浅睡分期优先用 Health Connect（更细），睡眠评分与 CTL/ATL/TSB 只来自 Intervals.icu；两者都有的（如体重）以 Health Connect 为准
+- 拉取结果缓存 10 分钟，避免每次对话都请求外网；保存新配置会立即清缓存
+- 未配置或请求失败时，总结照常生成，只是不含这些字段，不会报错
 
 底部栏 5 个标签：首页 / 趋势 / ＋（居中）/ 总结 / 设置。「问 AI」入口在**首页总结卡的「问 AI」按钮**、**总结页顶部「问 AI」按钮**和**总结详情底部「针对这天问 AI」**。
 

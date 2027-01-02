@@ -439,6 +439,61 @@ function Data({ user }) {
   );
 }
 
+// Intervals.icu：训练与体能数据（CTL/ATL/TSB、睡眠评分、负荷、FTP）
+function Intervals() {
+  const [c, setC] = useState(null);
+  const [athleteId, setAthleteId] = useState('');
+  const [apiKey, setApiKey] = useState('');
+  const [msg, setMsg] = useState('');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const load = () => api('/api/intervals/config').then((r) => {
+    setC(r); setAthleteId(r.athleteId || ''); setApiKey(''); setErr('');
+  }).catch((e) => setErr(e.message));
+  useEffect(() => { load(); }, []);
+
+  const save = async () => {
+    setBusy(true); setMsg(''); setErr('');
+    try {
+      const body = { athleteId: athleteId.trim() };
+      if (apiKey) body.apiKey = apiKey.trim();
+      await api('/api/intervals/config', { method: 'PUT', body });
+      setApiKey('');
+      setC(await api('/api/intervals/config'));
+      setMsg('已保存');
+    } catch (e) { setErr(e.message); }
+    setBusy(false);
+  };
+
+  const test = async () => {
+    setBusy(true); setMsg(''); setErr('');
+    try {
+      const r = await api('/api/intervals/test', { method: 'POST' });
+      const i = r.info || {};
+      setMsg(`连接正常：${i.name || '运动员'}${i.ftp ? ` · 骑行 FTP ${i.ftp} W` : ''}${i.restingHr ? ` · 静息心率 ${i.restingHr}` : ''}`);
+    } catch (e) { setErr(e.message); }
+    setBusy(false);
+  };
+
+  return (
+    <div className="card">
+      <h3>Intervals.icu<small className="hint">{c?.ready ? '已连接' : '未配置'}</small></h3>
+      <div className="sub" style={{ marginBottom: 10 }}>
+        接入后，每日总结会额外带上体能（CTL/ATL/TSB）、睡眠评分、训练负荷与强度系数、FTP 等。在 intervals.icu → 头像 → Settings → API 里能看到 Athlete ID 与 API Key。
+      </div>
+      <div className="field"><label>Athlete ID</label><input value={athleteId} onChange={(e) => setAthleteId(e.target.value)} placeholder="i778068" /></div>
+      <div className="field"><label>API Key</label><input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={c?.hasKey ? '已保存，留空则不修改' : '在 Settings → API 生成'} /></div>
+      {msg && <div className="sub" style={{ marginTop: 8, color: 'var(--green)' }}>{msg}</div>}
+      {err && <div className="err" style={{ marginTop: 8 }}>{err}</div>}
+      <div className="row" style={{ gap: 8, marginTop: 12 }}>
+        <button className="btn ghost sm grow" disabled={busy || !c?.ready} onClick={test}>测试连接</button>
+        <button className="btn sm grow" disabled={busy} onClick={save}>保存</button>
+      </div>
+    </div>
+  );
+}
+
 function Connect() {
   const native = isNative();
   return (
@@ -446,6 +501,7 @@ function Connect() {
       <ServerUpdate />
       {updatePlugin() && <div className="card"><AppUpdate /></div>}
       <HealthConnect native={native} />
+      <Intervals />
     </>
   );
 }

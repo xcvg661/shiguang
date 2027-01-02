@@ -6,6 +6,7 @@ import { db, UPLOAD_DIR, DATA_DIR, getSetting, setSetting } from './db.js';
 import { createUser, verifyUser, createSession, sessionUser, dropSession, tokenUser, newToken, hashPw } from './auth.js';
 import { recognize, aiTest, listModels, aiChat, aiDailySummary } from './ai.js';
 import { handleMcpHttp } from './mcp.js';
+import { intervalsConfig, intervalsReady, intervalsTest, intervalsContext, clearIntervalsCache } from './intervals.js';
 import { bootstrapMode, latestReleaseInfo, prepareUpdate, confirmIfTrying, lastFailure, scheduleSwitchExit, pruneSnapshots, pruneVersions } from './selfupdate.mjs';
 
 function mcpAuthenticate(req) {
@@ -209,8 +210,8 @@ function healthContext(uid, date) {
   return out;
 }
 
-// 把某天的饮食/目标/体重/活动整理成给 AI 的上下文文本
-function dietContext(uid, date) {
+// 把某天的饮食/目标/体重/活动 + Health Connect + Intervals.icu 整理成给 AI 的上下文文本
+async function dietContext(uid, date) {
   const p = db.prepare('select * from profile where user_id=?').get(uid) || {};
   const rows = db.prepare('select meal,name,amount,unit,kcal,protein,fat,carb from entries where user_id=? and date=? order by id').all(uid, date);
   const t = totalsOf(uid, date);
@@ -237,6 +238,17 @@ function dietContext(uid, date) {
   }
   const hc = healthContext(uid, date);
   if (hc.length) lines.push(...hc);
+
+  // Intervals.icu：训练与体能（CTL/ATL/TSB、睡眠评分、负荷、FTP 等）。未配置或失败时静默跳过，不影响总结
+  if (intervalsReady()) {
+    try {
+      const ic = await intervalsContext(date);
+      if (ic) lines.push(ic);
+    } catch (e) {
+      lines.push(`Intervals.icu 数据获取失败（不影响其它部分）：${String(e.message || e)}`);
+    }
+  }
+
   if (sum) lines.push(`当天已有总结（${sum.title || '饮食总结'}）：\n${String(sum.content).slice(0, 3000)}`);
   return lines.join('\n');
 }
@@ -450,6 +462,30 @@ async function api(req, res, p, u) {
     const b = await readBody(req).catch(() => ({}));
     return send(res, 200, { reply: await aiTest(b || {}) });
   }
+  // ---------- Intervals.icu 训练与体能 ----------
+  if (p === '/api/intervals/config') {
+    const x = need();
+    if (M === 'GET') {
+      const c = intervalsConfig();
+      return send(res, 200, {
+        athleteId: c.athleteId,
+        hasKey: Boolean(c.apiKey),
+        ready: intervalsReady(),
+      });
+    }
+    if (M === 'PUT') {
+      if (!x.is_admin) throw new Error('需要管理员');
+      const b = await readBody(req);
+      if (b.athleteId !== undefined) setSetting('intervals_athlete_id', String(b.athleteId).trim());
+      if (b.apiKey) setSetting('intervals_api_key', String(b.apiKey).trim());
+      clearIntervalsCache();
+      return send(res, 200, { ok: 1 });
+    }
+  }
+  if (p === '/api/intervals/test' && M === 'POST') {
+    need(); if (!user.is_admin) throw new Error('需要管理员');
+    return send(res, 200, { info: await intervalsTest() });
+  }
   if (p === '/api/ai/models' && M === 'POST') {
     need();
     const b = await readBody(req).catch(() => ({}));
@@ -461,7 +497,7 @@ async function api(req, res, p, u) {
     const x = need();
     const b = await readBody(req);
     const date = validDate(b.date) ? b.date : todayStr();
-    const context = dietContext(x.id, date);
+    const context = await dietContext(x.id, date);
     const reply = await aiChat({ messages: Array.isArray(b.messages) ? b.messages : [], context });
     return send(res, 200, { reply, date });
   }
@@ -470,7 +506,7 @@ async function api(req, res, p, u) {
     const x = need();
     const b = await readBody(req);
     const date = validDate(b.date) ? b.date : todayStr();
-    const context = dietContext(x.id, date);
+    const context = await dietContext(x.id, date);
     const content = await aiDailySummary({ context });
     const title = `${date.slice(5)} 饮食总结`;
     const exist = db.prepare("select id from summaries where user_id=? and date=? and category='饮食总结' order by id desc limit 1").get(x.id, date);
