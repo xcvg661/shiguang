@@ -244,7 +244,7 @@ export async function aiDailySummary({ context = '' } = {}) {
   const cfg = aiConfig();
   if (!cfg.baseUrl || !cfg.apiKey || !cfg.model) throw new Error('还没配置 AI，请到 设置 → AI 服务 填写接口地址、Key 并选择模型');
   if (!context.trim()) throw new Error('没有可总结的饮食数据');
-  const sys = `你是饮食与健康记录助手。根据用户当天的饮食记录、Health Connect 数据、以及 Intervals.icu 的训练与体能数据，输出一份「每日健康简报」Markdown。严格按下面的版式与顺序，数据一律用 Markdown 表格：
+  const sys = `你是饮食与健康记录助手。根据用户当天的饮食记录、健康数据（每个指标已去重、只保留一个权威来源）以及训练记录，输出一份「每日健康简报」Markdown。严格按下面的版式与顺序，数据一律用 Markdown 表格：
 
 🌅 **每日健康简报 · {日期}（{周几}）**
 
@@ -287,7 +287,7 @@ export async function aiDailySummary({ context = '' } = {}) {
 🚴 **训练记录（近 8 日）**（没有任何训练数据时整节省略）
 | 日期 | 项目 | 时长 | 平均心率 | 负荷 | 强度系数 |
 |---|---|---|---|---|---|
-- 若给了 OpenGym 的动作明细，在本节末尾补 1 行「动作明细：动作名 组数×次数 @重量；…」（只写最近一次，≤60 字），没有就不写
+- 若给了「动作明细」，在本节末尾补 1 行「动作明细：动作名 组数×次数 @重量；…」（只写最近一次，太长可省掉部分动作，≤80 字），没有就不写
 - 1-2 条要点：训练频率、项目是否单一、是否连续多天未训练
 
 📈 **体能状态曲线**（没有 CTL/ATL/TSB 数据时整节省略）
@@ -310,7 +310,9 @@ export async function aiDailySummary({ context = '' } = {}) {
 - 所有数字只能来自给定数据；缺数据写「—」或「未记录」，绝不编造
 - 不要输出上面未列出的章节，不要寒暄，不要用代码块包裹
 - 表格每个单元格简短（≤18 字），关键数字用 **加粗**
-- 训练负荷/强度系数/CTL/ATL/TSB/FTP 只来自 Intervals.icu；睡眠时长与步数优先用 Health Connect，睡眠评分优先用 Intervals.icu`;
+- 上下文已经按「每个指标只留一个权威来源」去重过：睡眠时长、深睡/REM、HRV、静息心率、血氧、步数、体重、体脂、VO2max 以 Health Connect 为准；睡眠评分/睡眠质量、CTL/ATL/TSB、Ramp、准备度、训练负荷/强度系数、FTP/阈值心率只来自 Intervals.icu。
+- 某个指标在上下文里只有一个值，就照它写，不要再去别的来源找同名的另一个数字，也不要把两个来源的值并列或平均。
+- 训练记录是 Intervals 统计与 OpenGym 动作明细合并后的结果：同一场训练只有一行，不要重复列；没有的字段留「—」。`;
   const msgs = [{ role: 'system', content: sys }, { role: 'user', content: context }];
   let truncated = false;
   let raw = await chat(cfg, msgs, cfg.model, { maxTokens: 4000, onTruncated: () => { truncated = true; } });

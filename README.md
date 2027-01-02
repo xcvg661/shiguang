@@ -79,7 +79,7 @@ docker compose up -d
 
 ## Android App（APK）
 
-到 [Releases](https://github.com/xcvg661/shiguang/releases/latest) 下载 `shiguang-v0.8.8.apk` 安装（Android 8.0+，需允许"安装未知来源应用"）。仓库为公开，下载不需要登录。
+到 [Releases](https://github.com/xcvg661/shiguang/releases/latest) 下载 `shiguang-v0.8.9.apk` 安装（Android 8.0+，需允许"安装未知来源应用"）。仓库为公开，下载不需要登录。
 
 ## 界面与功能说明
 
@@ -133,9 +133,23 @@ App 内 设置 → AI 服务：内置 Kimi / DeepSeek / 通义 / 智谱 / OpenAI
 - 值在 intervals.icu 网页 → 右上角头像 → **Settings → API** 里（Athlete ID 和 API Key 各一个）
 - 认证方式：HTTP Basic，用户名固定 `API_KEY`，密码填 API Key
 - 接入后，每日简报会额外带上：**CTL 体能 / ATL 疲劳 / TSB 状态 / Ramp**、**睡眠评分与睡眠质量**、**训练记录（项目、时长、平均心率、负荷、强度系数）**、**FTP / 阈值心率**
-- 数据来源分工：睡眠时长与深浅睡分期优先用 Health Connect（更细），睡眠评分与 CTL/ATL/TSB 只来自 Intervals.icu；两者都有的（如体重）以 Health Connect 为准
+- **每个指标只保留一个权威来源（去重）**：
+  - Health Connect 有 → 只取 HC：睡眠时长、深睡/REM 分期、HRV、静息心率、血氧、步数、体重、体脂、VO2max
+  - 只有 Intervals 有 → 只取 Intervals：睡眠评分/睡眠质量、CTL 体能 / ATL 疲劳 / TSB 状态 / Ramp、准备度、训练负荷/强度系数、FTP / 阈值心率
+  - HC 当天没读到（比如没打开 App 同步）→ 该项自动回退用 Intervals 的当日值，不编造
+  - 同一指标不会再出现两个来源的数字；7 天均值也按同样规则合并（HC 有均值就取 HC，没有才用 Intervals）
 - 拉取结果缓存 10 分钟，避免每次对话都请求外网；保存新配置会立即清缓存
 - 未配置或请求失败时，总结照常生成，只是不含这些字段，不会报错
+
+### OpenGym（力量训练明细）
+
+设置 → **连接与更新 → OpenGym**：填地址（`http://192.168.1.8:8095`）、用户名、密码，点「测试连接」。
+
+- 服务端用账号密码登录换取 `gymsid` 会话（约 90 天有效），自动缓存、快到期或 401 时自动重登
+- 只读取训练记录（`state.workouts`）：近 10 日训练 + 最近 3 次的**具体动作、组数、次数、重量**（动作名自动转中文）
+- **不再读取 OpenGym 的体重**（它本来就来自 Health Connect，去重后体重只以 HC 为准）
+- 训练记录会与 Intervals 的训练统计**按日期合并去重**：同一天同一场力量训练只列一行（Intervals 提供时长/平均心率/负荷/强度系数，OpenGym 提供训练名/动作数/总容量/动作明细），不重复列两遍
+- OpenGym 独有的 Power/负荷/CTL 之类字段没有，这些仍只来自 Intervals；未配置或失败时不影响其它部分
 
 底部栏 5 个标签：首页 / 趋势 / ＋（居中）/ 总结 / 设置。「问 AI」入口在**首页总结卡的「问 AI」按钮**、**总结页顶部「问 AI」按钮**和**总结详情底部「针对这天问 AI」**。
 

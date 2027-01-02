@@ -218,19 +218,18 @@ export async function opengymTest() {
   if (!cfg.name || !cfg.password) throw new Error('请先填写 openGym 用户名和密码');
   const st = await fetchData(cfg);
   const workouts = Array.isArray(st.workouts) ? st.workouts : [];
-  const bw = Array.isArray(st.bodyweight) ? st.bodyweight : [];
   return {
     workouts: workouts.length,
     lastWorkout: workouts.length ? String(workouts[workouts.length - 1].d || '') : '',
-    bodyweightRecords: bw.length,
-    lastWeight: bw.length ? num(bw[bw.length - 1].w) : null,
+    lastWorkoutName: workouts.length ? String(workouts[workouts.length - 1].name || '') : '',
   };
 }
 
-// 把 openGym 训练明细整理成给 AI 的文字；未配置时返回空串
-export async function opengymContext(date) {
+// 取近 10 日 OpenGym 的力量训练记录（含动作明细），返回可与其他来源合并的结构。
+// 注意：不再读取/输出体重——体重以 Health Connect 为唯一权威来源。
+export async function opengymWorkouts(date) {
   const cfg = opengymConfig();
-  if (!opengymReady()) return '';
+  if (!opengymReady()) return [];
 
   const st = await fetchData(cfg);
   const workouts = (Array.isArray(st.workouts) ? st.workouts : [])
@@ -241,36 +240,19 @@ export async function opengymContext(date) {
   const from = shift(date, -9);
   const recent = workouts.filter((w) => w.d >= from && w.d <= date);
 
-  // 先把所有动作 ID 换成名称
+  // 先把所有动作 ID 换成中文名
   const ids = new Set();
   for (const w of recent) for (const e of (w.entries || [])) if (e && e.id) ids.add(String(e.id));
   const names = await ensureExMap(cfg, [...ids]);
 
-  const out = ['OpenGym 训练数据（力量训练明细；具体动作、组数、重量、次数来自这里）：'];
-
-  if (!recent.length) {
-    out.push('- 近 10 日 openGym 没有训练记录');
-  } else {
-    out.push('近 10 日训练（日期 | 训练名 | 时长 | 动作数 | 总容量）：');
-    for (const w of [...recent].reverse()) {
+  return recent
+    .map((w) => {
       const dur = num(w.start) != null && num(w.end) != null ? Math.round((w.end - w.start) / 60000) : null;
-      const vol = num(w.vol);
-      out.push([
-        w.d,
-        String(w.name || '训练').slice(0, 24),
-        dur != null ? `${dur} 分钟` : '—',
-        String((w.entries || []).length),
-        vol != null ? `${Math.round(vol)} kg` : '—',
-      ].join(' | '));
-    }
-    // 最近 3 次训练的动作明细
-    for (const w of [...recent].reverse().slice(0, 3)) {
       const parts = [];
       for (const e of (w.entries || [])) {
         const done = (e.sets || []).filter((s) => s && s.done !== false);
         if (!done.length) continue;
-        const en = names[String(e.id)] || '';
-        const nm = zhName(en) || `动作 ${e.id}`;
+        const nm = zhName(names[String(e.id)] || '') || `动作 ${e.id}`;
         const reps = done.map((s) => num(s.r)).filter((v) => v != null);
         const ws = done.map((s) => num(s.w)).filter((v) => v != null && v > 0);
         const repsTxt = reps.length ? (new Set(reps).size === 1 ? `${reps[0]} 次` : `${Math.min(...reps)}–${Math.max(...reps)} 次`) : '';
@@ -278,18 +260,14 @@ export async function opengymContext(date) {
         const side = done.some((s) => s.sides) ? '（每侧）' : '';
         parts.push(`${nm} ${done.length} 组 × ${repsTxt}${side}${wTxt}`);
       }
-      if (parts.length) out.push(`- ${w.d} ${String(w.name || '训练').slice(0, 20)} 动作明细：${parts.join('；')}`);
-    }
-  }
-
-  // 体重记录（openGym 也会存，可能来自体脂秤）
-  const bw = (Array.isArray(st.bodyweight) ? st.bodyweight : [])
-    .filter((x) => x && typeof x.d === 'string' && num(x.w) != null)
-    .sort((a, b) => String(a.d).localeCompare(String(b.d)));
-  if (bw.length) {
-    const last3 = bw.slice(-3).map((x) => `${x.d} ${r1(x.w)} kg`);
-    out.push(`- openGym 体重记录（最近 3 条）：${last3.join('，')}`);
-  }
-
-  return out.join('\n');
+      return {
+        date: w.d,
+        name: String(w.name || '训练').trim().slice(0, 24),
+        minutes: dur,
+        entries: (w.entries || []).length,
+        volume: num(w.vol),
+        actions: parts.join('；'),
+      };
+    })
+    .sort((a, b) => b.date.localeCompare(a.date));
 }

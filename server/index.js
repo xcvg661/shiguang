@@ -7,7 +7,8 @@ import { createUser, verifyUser, createSession, sessionUser, dropSession, tokenU
 import { recognize, aiTest, listModels, aiChat, aiDailySummary } from './ai.js';
 import { handleMcpHttp } from './mcp.js';
 import { intervalsConfig, intervalsReady, intervalsTest, intervalsContext, clearIntervalsCache } from './intervals.js';
-import { opengymConfig, opengymReady, opengymTest, opengymContext, clearOpengymCache } from './opengym.js';
+import { opengymConfig, opengymReady, opengymTest, clearOpengymCache } from './opengym.js';
+import { trainingContext } from './training.js';
 import { bootstrapMode, latestReleaseInfo, prepareUpdate, confirmIfTrying, lastFailure, scheduleSwitchExit, pruneSnapshots, pruneVersions } from './selfupdate.mjs';
 
 function mcpAuthenticate(req) {
@@ -156,9 +157,9 @@ function healthContext(uid, date) {
   if (has('vo2max')) actParts.push(`最大摄氧量 ${r1(m.get('vo2max').val)}`);
   if (actParts.length) out.push('- 活动：' + actParts.join('，'));
 
-  // 最近 7 天均值（让 AI 能看出高低）
+  // 最近 7 天含当天均值（date-6 到 date，共 7 天；让 AI 能看出高低）
   const av = db.prepare(`select metric, avg(val) a, count(*) n from health_series
-    where user_id=? and date >= date(?, '-7 day') and date <= ? group by metric`).all(uid, date, date);
+    where user_id=? and date >= date(?, '-6 day') and date <= ? and val is not null group by metric`).all(uid, date, date);
   const am = new Map(av.map((x) => [x.metric, x]));
   const avgBits = [];
   if (am.get('sleep_min') && am.get('sleep_min').n >= 2) avgBits.push(`睡眠 ${(am.get('sleep_min').a / 60).toFixed(1)} 小时`);
@@ -211,8 +212,8 @@ function healthContext(uid, date) {
   return out;
 }
 
-// 把某天的饮食/目标/体重/活动 + Health Connect + Intervals.icu 整理成给 AI 的上下文文本
-async function dietContext(uid, date) {
+// 把某天的饮食/目标 + Health Connect（权威）+ Intervals 独有字段 + 合并后的训练记录整理成给 AI 的上下文文本
+async function dietContext(uid, date, opts = {}) {
   const p = db.prepare('select * from profile where user_id=?').get(uid) || {};
   const rows = db.prepare('select meal,name,amount,unit,kcal,protein,fat,carb from entries where user_id=? and date=? order by id').all(uid, date);
   const t = totalsOf(uid, date);
@@ -220,13 +221,29 @@ async function dietContext(uid, date) {
   const act = db.prepare('select steps, active_kcal from activity where user_id=? and date=?').get(uid, date);
   const sum = db.prepare('select title,content from summaries where user_id=? and date=? order by id desc limit 1').get(uid, date);
   const label = { breakfast: '早餐', lunch: '午餐', dinner: '晚餐', snack: '加餐' };
+
+  // 当天 Health Connect 已有的指标（去重依据：HC 有的指标，其它来源不再重复提供）
+  const hcToday = new Set(db.prepare('select metric from health_series where user_id=? and date=? and val is not null').all(uid, date).map((r) => r.metric));
+  const hcAvg = new Set();
+  for (const r of db.prepare(`select metric, count(*) n from health_series
+    where user_id=? and date >= date(?, '-6 day') and date <= ? and val is not null group by metric`).all(uid, date, date)) {
+    if (r.n >= 2) hcAvg.add(r.metric);
+  }
+
   const lines = [`日期：${date}`];
   if (p.height || p.weight) {
     lines.push(`用户：${p.sex === 'female' ? '女' : '男'}，${p.age || '?'} 岁，身高 ${p.height || '?'} cm，体重 ${p.weight || '?'} kg，目标：${p.goal === 'lose' ? '减脂' : p.goal === 'gain' ? '增肌' : '保持'}`);
   }
   lines.push(`每日目标：热量 ${p.kcal_target || '未设置'} kcal，蛋白质 ${p.protein_target || '未设置'} g，碳水 ${p.carb_target || '未设置'} g，脂肪 ${p.fat_target || '未设置'} g`);
-  if (w) lines.push(`当天体重：${w.kg} kg${w.body_fat ? `，体脂 ${w.body_fat}%` : ''}`);
-  if (act && (act.steps != null || act.active_kcal != null)) lines.push(`活动：步数 ${act.steps ?? '—'}，活动消耗 ${act.active_kcal ?? 0} kcal`);
+  // 体重/步数/活动消耗：HC 有就以 HC 为准（见下方健康数据），只有 HC 没有时才用旧表兜底
+  const lw = [];
+  if (w && !hcToday.has('weight')) lw.push(`${w.kg} kg`);
+  if (w && w.body_fat && !hcToday.has('body_fat')) lw.push(`体脂 ${w.body_fat}%`);
+  if (lw.length) lines.push(`当天体重（旧记录）：${lw.join('，')}`);
+  const la = [];
+  if (act && act.steps != null && !hcToday.has('steps')) la.push(`步数 ${act.steps}`);
+  if (act && act.active_kcal != null && !hcToday.has('active_kcal')) la.push(`活动消耗 ${act.active_kcal} kcal`);
+  if (la.length) lines.push(`活动（旧记录）：${la.join('，')}`);
   lines.push(`已摄入：热量 ${t.kcal} kcal，蛋白质 ${t.protein} g，碳水 ${t.carb} g，脂肪 ${t.fat} g`);
   if (p.kcal_target) lines.push(`剩余可吃：${Math.round(p.kcal_target + (act?.active_kcal || 0) - t.kcal)} kcal（含活动消耗补偿）`);
   if (!rows.length) {
@@ -240,27 +257,29 @@ async function dietContext(uid, date) {
   const hc = healthContext(uid, date);
   if (hc.length) lines.push(...hc);
 
-  // Intervals.icu：训练与体能（CTL/ATL/TSB、睡眠评分、负荷、FTP 等）。未配置或失败时静默跳过，不影响总结
+  // Intervals.icu：只补 Health Connect 没有的字段（睡眠评分、CTL/ATL/TSB、Ramp、准备度、FTP 等）；
+  // 与 HC 重合的指标（睡眠时长/HRV/静息心率/血氧/步数/体重/体脂/VO2max）仅在 HC 当天没有数据时才回退到 Intervals
   if (intervalsReady()) {
     try {
-      const ic = await intervalsContext(date);
+      const ic = await intervalsContext(date, { today: hcToday, avg: hcAvg });
       if (ic) lines.push(ic);
     } catch (e) {
       lines.push(`Intervals.icu 数据获取失败（不影响其它部分）：${String(e.message || e)}`);
     }
   }
 
-  // OpenGym：力量训练明细（动作、组数、重量、次数）。未配置或失败时跳过，不影响总结
-  if (opengymReady()) {
+  // 训练记录：Intervals 训练统计 + OpenGym 动作明细合并去重（同一天同一场力量训练只列一行）
+  if (intervalsReady() || opengymReady()) {
     try {
-      const og = await opengymContext(date);
-      if (og) lines.push(og);
+      const tc = await trainingContext(date);
+      if (tc) lines.push(tc);
     } catch (e) {
-      lines.push(`OpenGym 数据获取失败（不影响其它部分）：${String(e.message || e)}`);
+      lines.push(`训练数据获取失败（不影响其它部分）：${String(e.message || e)}`);
     }
   }
 
-  if (sum) lines.push(`当天已有总结（${sum.title || '饮食总结'}）：\n${String(sum.content).slice(0, 3000)}`);
+  // 生成总结时不再带入当天旧总结，避免模型抄上一版的数字；AI 对话时仍保留供上下文参考
+  if (sum && opts.includeSummary !== false) lines.push(`当天已有总结（${sum.title || '饮食总结'}）：\n${String(sum.content).slice(0, 3000)}`);
   return lines.join('\n');
 }
 
@@ -543,7 +562,7 @@ async function api(req, res, p, u) {
     const x = need();
     const b = await readBody(req);
     const date = validDate(b.date) ? b.date : todayStr();
-    const context = await dietContext(x.id, date);
+    const context = await dietContext(x.id, date, { includeSummary: false });
     const content = await aiDailySummary({ context });
     const title = `${date.slice(5)} 饮食总结`;
     const exist = db.prepare("select id from summaries where user_id=? and date=? and category='饮食总结' order by id desc limit 1").get(x.id, date);

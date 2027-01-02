@@ -527,7 +527,7 @@ function Opengym() {
     try {
       const r = await api('/api/opengym/test', { method: 'POST' });
       const i = r.info || {};
-      setMsg(`连接正常：共 ${i.workouts} 条训练记录${i.lastWorkout ? ` · 最近一次 ${i.lastWorkout}` : ''}${i.lastWeight != null ? ` · 体重 ${i.lastWeight} kg` : ''}`);
+      setMsg(`连接正常：共 ${i.workouts} 条训练记录${i.lastWorkout ? ` · 最近一次 ${i.lastWorkout}` : ''}`);
     } catch (e) { setErr(e.message); }
     setBusy(false);
   };
