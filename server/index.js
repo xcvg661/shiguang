@@ -82,6 +82,86 @@ function totalsOf(userId, date) {
   return { kcal: Math.round(r.kcal), protein: Math.round(r.protein * 10) / 10, fat: Math.round(r.fat * 10) / 10, carb: Math.round(r.carb * 10) / 10, fiber: Math.round(r.fiber * 10) / 10, na: Math.round(r.na) };
 }
 
+// ---------- Health Connect 数据整理成给 AI 的文字 ----------
+function parseExtra(s) { try { return s ? JSON.parse(s) : null; } catch { return null; } }
+const fmtMin = (v) => `${Math.floor(v / 60)} 小时 ${Math.round(v % 60)} 分钟`;
+const r1 = (v) => Math.round(Number(v) * 10) / 10;
+
+function healthContext(uid, date) {
+  const rows = db.prepare('select metric,val,extra from health_series where user_id=? and date=?').all(uid, date);
+  if (!rows.length) return [];
+  const m = new Map(rows.map((r) => [r.metric, r]));
+  const has = (k) => m.has(k) && m.get(k).val != null;
+  const out = ['健康数据（来自手机 Health Connect）：'];
+  const parts = [];
+  if (has('sleep_min')) {
+    const e = parseExtra(m.get('sleep_min').extra) || {};
+    let s = `睡眠 ${fmtMin(m.get('sleep_min').val)}`;
+    const seg = [['deep', '深睡'], ['light', '浅睡'], ['rem', 'REM'], ['awake', '清醒']].filter(([k]) => e[k] != null).map(([k, t]) => `${t} ${Math.round(e[k])} 分钟`);
+    if (seg.length) s += `（${seg.join('、')}）`;
+    parts.push(s);
+  }
+  if (has('resting_hr')) parts.push(`静息心率 ${r1(m.get('resting_hr').val)} 次/分`);
+  if (has('hrv')) parts.push(`HRV ${r1(m.get('hrv').val)} ms`);
+  if (has('hr')) {
+    const e = parseExtra(m.get('hr').extra) || {};
+    parts.push(`心率 平均 ${r1(m.get('hr').val)} 次/分${e.min != null ? `（最低 ${e.min}，最高 ${e.max}）` : ''}`);
+  }
+  if (has('spo2')) {
+    const e = parseExtra(m.get('spo2').extra) || {};
+    parts.push(`血氧 ${r1(m.get('spo2').val)}%${e.min != null ? `（最低 ${e.min}%）` : ''}`);
+  }
+  if (has('resp_rate')) parts.push(`呼吸频率 ${r1(m.get('resp_rate').val)} 次/分`);
+  if (has('temp')) parts.push(`体温 ${r1(m.get('temp').val)} ℃`);
+  if (has('skin_temp')) parts.push(`皮肤温度 ${r1(m.get('skin_temp').val)} ℃`);
+  if (has('bp_sys') || has('bp_dia')) parts.push(`血压 ${has('bp_sys') ? Math.round(m.get('bp_sys').val) : '—'}/${has('bp_dia') ? Math.round(m.get('bp_dia').val) : '—'} mmHg`);
+  if (parts.length) out.push('- ' + parts.join('；'));
+
+  const comp = [];
+  if (has('weight')) comp.push(`体重 ${r1(m.get('weight').val)} kg`);
+  if (has('body_fat')) comp.push(`体脂率 ${r1(m.get('body_fat').val)}%`);
+  if (has('lean_mass')) comp.push(`瘦体重 ${r1(m.get('lean_mass').val)} kg`);
+  if (has('bone_mass')) comp.push(`骨量 ${r1(m.get('bone_mass').val)} kg`);
+  if (has('body_water')) comp.push(`身体水分 ${r1(m.get('body_water').val)} kg`);
+  if (has('bmr')) comp.push(`基础代谢 ${Math.round(m.get('bmr').val)} kcal`);
+  if (has('height')) comp.push(`身高 ${r1(m.get('height').val)} cm`);
+  if (comp.length) out.push('- 身体成分：' + comp.join('，'));
+
+  const actParts = [];
+  if (has('steps')) actParts.push(`步数 ${Math.round(m.get('steps').val)}`);
+  if (has('active_kcal')) actParts.push(`活动消耗 ${Math.round(m.get('active_kcal').val)} kcal`);
+  if (has('total_kcal')) actParts.push(`总消耗 ${Math.round(m.get('total_kcal').val)} kcal`);
+  if (has('distance_km')) actParts.push(`距离 ${r1(m.get('distance_km').val)} km`);
+  if (has('floors')) actParts.push(`爬楼 ${Math.round(m.get('floors').val)} 层`);
+  if (has('exercise_min')) {
+    const e = parseExtra(m.get('exercise_min').extra) || {};
+    let t = '';
+    try { const arr = typeof e.types === 'string' ? JSON.parse(e.types.replace(/^\[|\]$/g, '').split(',').map((x) => JSON.stringify(x.trim())).join(',')) : e.types; if (Array.isArray(arr) && arr.length) t = `（${arr.join('、')}）`; } catch {}
+    actParts.push(`运动 ${Math.round(m.get('exercise_min').val)} 分钟${t}`);
+  }
+  if (has('vo2max')) actParts.push(`最大摄氧量 ${r1(m.get('vo2max').val)}`);
+  if (actParts.length) out.push('- 活动：' + actParts.join('，'));
+
+  // 最近 7 天均值（让 AI 能看出高低）
+  const av = db.prepare(`select metric, avg(val) a, count(*) n from health_series
+    where user_id=? and date >= date(?, '-7 day') and date <= ? group by metric`).all(uid, date, date);
+  const am = new Map(av.map((x) => [x.metric, x]));
+  const avgBits = [];
+  if (am.get('sleep_min') && am.get('sleep_min').n >= 2) avgBits.push(`睡眠 ${(am.get('sleep_min').a / 60).toFixed(1)} 小时`);
+  if (am.get('steps') && am.get('steps').n >= 2) avgBits.push(`步数 ${Math.round(am.get('steps').a)}`);
+  if (am.get('hrv') && am.get('hrv').n >= 2) avgBits.push(`HRV ${r1(am.get('hrv').a)} ms`);
+  if (am.get('resting_hr') && am.get('resting_hr').n >= 2) avgBits.push(`静息心率 ${r1(am.get('resting_hr').a)}`);
+  if (avgBits.length) out.push(`- 近 7 天平均：${avgBits.join('，')}`);
+
+  // 体重等身体成分不是每天都测：带上最近一次记录（含日期），便于看趋势
+  const lastW = db.prepare(`select date, val from health_series where user_id=? and metric='weight' and date < ? order by date desc limit 1`).get(uid, date);
+  const prevW = db.prepare(`select date, val from health_series where user_id=? and metric='weight' and date < ? order by date desc limit 2`).all(uid, date);
+  if (lastW) out.push(`- 最近一次体重记录：${lastW.date}，${r1(lastW.val)} kg`);
+  if (prevW.length === 2) out.push(`- 上一次体重：${prevW[1].date}，${r1(prevW[1].val)} kg`);
+
+  return out;
+}
+
 // 把某天的饮食/目标/体重/活动整理成给 AI 的上下文文本
 function dietContext(uid, date) {
   const p = db.prepare('select * from profile where user_id=?').get(uid) || {};
@@ -108,6 +188,8 @@ function dietContext(uid, date) {
       lines.push(`- ${label[e.meal] || e.meal}：${e.name}${e.amount ? ` ${e.amount}${e.unit || 'g'}` : ''}，${Math.round(e.kcal || 0)} kcal（蛋白 ${e.protein || 0}g / 碳水 ${e.carb || 0}g / 脂肪 ${e.fat || 0}g）`);
     }
   }
+  const hc = healthContext(uid, date);
+  if (hc.length) lines.push(...hc);
   if (sum) lines.push(`当天已有总结（${sum.title || '饮食总结'}）：\n${String(sum.content).slice(0, 3000)}`);
   return lines.join('\n');
 }

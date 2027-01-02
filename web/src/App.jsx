@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { api, getToken, setToken, getServer, setServer, isNative } from './api.js';
 import { hcStatus, hcSync } from './health.js';
 import { checkUpdate } from './updater.js';
@@ -53,6 +53,13 @@ export default function App() {
     window.addEventListener('hashchange', on);
     return () => window.removeEventListener('hashchange', on);
   }, []);
+
+  // 切换底部标签时回到页面顶部，否则会保留上一页的滚动位置（点「设置」时顶部标签栏会被顶出屏幕）
+  const prevTabRef = useRef(null);
+  useEffect(() => {
+    if (prevTabRef.current !== null && prevTabRef.current !== tab) window.scrollTo(0, 0);
+    prevTabRef.current = tab;
+  }, [tab]);
 
   // Android App：打开 / 回到前台时自动同步 Health Connect（已授权才读）
   useEffect(() => {
