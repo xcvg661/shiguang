@@ -18,7 +18,13 @@ export async function api(path, opts = {}) {
   if (tok) headers.Authorization = 'Bearer ' + tok;
   let body = opts.body;
   if (body && typeof body !== 'string') { headers['Content-Type'] = 'application/json'; body = JSON.stringify(body); }
-  const r = await fetch(getServer() + path, { ...opts, headers, body });
+  let r;
+  try {
+    r = await fetch(getServer() + path, { ...opts, headers, body });
+  } catch (e) {
+    // 浏览器只会给出 "Failed to fetch"；补一句人话，方便判断是网络断了而不是服务端报错
+    throw new Error(`网络请求失败（${(e && e.message) || '连接中断'}）：连不上服务器或请求被中断，请检查网络后重试`);
+  }
   if (r.status === 401) { setToken(''); throw new Error('登录已过期，请重新登录'); }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);

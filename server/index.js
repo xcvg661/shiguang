@@ -283,6 +283,79 @@ async function dietContext(uid, date, opts = {}) {
   return lines.join('\n');
 }
 
+// ---------- 后台生成总结任务 ----------
+// 点击「生成」只发起任务并立刻返回；AI 生成在服务端继续，离开页面 / 退出 App 不影响。
+// 同一用户同一天只保留最近一个任务，正在跑时重复点复用该任务，不会重复调用 AI。
+const summaryJobs = new Map(); // `${userId}|${date}` → job
+let summaryJobSeq = 0;
+
+function summaryJobPublic(j) {
+  if (!j) return null;
+  return {
+    id: j.id, date: j.date, status: j.status,
+    startedAt: j.startedAt, finishedAt: j.finishedAt || null,
+    error: j.error || '', summaryId: j.summaryId || null,
+  };
+}
+
+function saveDailySummary(uid, date, content) {
+  const title = `${date.slice(5)} 饮食总结`;
+  const exist = db.prepare("select id from summaries where user_id=? and date=? and category='饮食总结' order by id desc limit 1").get(uid, date);
+  let id;
+  if (exist) {
+    db.prepare("update summaries set title=?, content=?, source='ai' where id=?").run(title, content, exist.id);
+    id = exist.id;
+  } else {
+    const r = db.prepare("insert into summaries(user_id,date,title,content,source,category) values(?,?,?,?,'ai','饮食总结')")
+      .run(uid, date, title, content);
+    id = Number(r.lastInsertRowid);
+  }
+  syncSummaryFile(uid, date);
+  return { id, title };
+}
+
+function startSummaryJob(uid, date) {
+  const key = `${uid}|${date}`;
+  const old = summaryJobs.get(key);
+  if (old && old.status === 'running') return old; // 正在生成：复用，不重复调用 AI
+  const job = {
+    id: ++summaryJobSeq, key, userId: uid, date, status: 'running',
+    startedAt: Date.now(), finishedAt: null, error: '', summaryId: null,
+    controller: new AbortController(), cancelRequested: false,
+  };
+  summaryJobs.set(key, job);
+  (async () => {
+    try {
+      const context = await dietContext(uid, date, { includeSummary: false });
+      if (job.cancelRequested) return;
+      const content = await aiDailySummary({ context, signal: job.controller.signal });
+      if (job.cancelRequested || summaryJobs.get(key)?.id !== job.id) return;
+      const r = saveDailySummary(uid, date, content);
+      job.summaryId = r.id;
+      job.status = 'done';
+      job.finishedAt = Date.now();
+    } catch (e) {
+      if (job.cancelRequested) return;
+      job.status = 'error';
+      job.error = String(e.message || e || '生成失败');
+      job.finishedAt = Date.now();
+    }
+  })();
+  return job;
+}
+
+function cancelSummaryJob(uid, date) {
+  const job = summaryJobs.get(`${uid}|${date}`);
+  if (!job) return null;
+  if (job.status === 'running') {
+    job.cancelRequested = true;
+    job.status = 'cancelled';
+    job.finishedAt = Date.now();
+    try { job.controller.abort(); } catch { /* 忽略 */ }
+  }
+  return job;
+}
+
 const server = http.createServer(async (req, res) => {
   const u = new URL(req.url, 'http://x');
   const p = u.pathname;
@@ -557,26 +630,34 @@ async function api(req, res, p, u) {
     const reply = await aiChat({ messages: Array.isArray(b.messages) ? b.messages : [], context });
     return send(res, 200, { reply, date });
   }
-  // 让 AI 生成/重新生成某天的饮食总结
+  // ---- 后台生成总结：立刻返回任务；之后轮询 /api/ai/summary/job 看进度，可随时 cancel ----
+  if (p === '/api/ai/summary/start' && M === 'POST') {
+    const x = need();
+    const b = await readBody(req);
+    const date = validDate(b.date) ? b.date : todayStr();
+    return send(res, 200, { job: summaryJobPublic(startSummaryJob(x.id, date)) });
+  }
+  if (p === '/api/ai/summary/job' && M === 'GET') {
+    const x = need();
+    const qd = u.searchParams.get('date');
+    const date = validDate(qd) ? qd : todayStr();
+    return send(res, 200, { job: summaryJobPublic(summaryJobs.get(`${x.id}|${date}`)) });
+  }
+  if (p === '/api/ai/summary/cancel' && M === 'POST') {
+    const x = need();
+    const b = await readBody(req);
+    const date = validDate(b.date) ? b.date : todayStr();
+    return send(res, 200, { job: summaryJobPublic(cancelSummaryJob(x.id, date)) });
+  }
+  // 让 AI 生成/重新生成某天的饮食总结（同步接口，保留给脚本/旧版客户端）
   if (p === '/api/ai/summary' && M === 'POST') {
     const x = need();
     const b = await readBody(req);
     const date = validDate(b.date) ? b.date : todayStr();
     const context = await dietContext(x.id, date, { includeSummary: false });
     const content = await aiDailySummary({ context });
-    const title = `${date.slice(5)} 饮食总结`;
-    const exist = db.prepare("select id from summaries where user_id=? and date=? and category='饮食总结' order by id desc limit 1").get(x.id, date);
-    let id;
-    if (exist) {
-      db.prepare("update summaries set title=?, content=?, source='ai' where id=?").run(title, content, exist.id);
-      id = exist.id;
-    } else {
-      const r = db.prepare("insert into summaries(user_id,date,title,content,source,category) values(?,?,?,?,'ai','饮食总结')")
-        .run(x.id, date, title, content);
-      id = Number(r.lastInsertRowid);
-    }
-    syncSummaryFile(x.id, date);
-    return send(res, 200, { id, date, title, content });
+    const r = saveDailySummary(x.id, date, content);
+    return send(res, 200, { id: r.id, date, title: r.title, content });
   }
 
   // ---------- 每日总结收件箱 ----------

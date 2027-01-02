@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api, todayLocal, addDays } from '../api.js';
 import { md } from '../md.js';
 
@@ -13,6 +13,8 @@ export default function Notes({ go }) {
   const [err, setErr] = useState('');
   const [openMonths, setOpenMonths] = useState(null);
   const [cur, setCur] = useState(null);
+  const [tick, setTick] = useState(0);
+  const lastStatus = useRef('');
 
   const load = () => api('/api/summaries?days=3650').then((list) => {
     const diet = list.filter((s) => DIET_CATS.includes(s.category || '每日总结'));
@@ -21,6 +23,45 @@ export default function Notes({ go }) {
   }).catch((e) => setErr(e.message));
 
   useEffect(() => { load(); }, []);
+
+  // 后台生成任务：轮询进度。离开本页/退出 App 不影响服务端继续生成；回来时能接着看到进度并取回结果
+  useEffect(() => {
+    let dead = false;
+    let timer = null;
+    lastStatus.current = '';
+    const poll = async () => {
+      try {
+        const r = await api('/api/ai/summary/job?date=' + date);
+        if (dead) return;
+        const j = r.job;
+        const prev = lastStatus.current;
+        if (j && j.status === 'running') {
+          lastStatus.current = 'running';
+          setBusy(true);
+          timer = setTimeout(poll, 2000);
+          return;
+        }
+        lastStatus.current = j ? j.status : '';
+        setBusy(false);
+        if (prev === 'running' && j && j.status === 'done') {
+          setMsg(`${j.date} 的饮食总结已生成`);
+          await load();
+          if (j.summaryId) {
+            try { const s = await api('/api/summaries/' + j.summaryId); if (!dead) setCur(s); } catch { /* 列表会刷新 */ }
+          }
+        } else if (prev === 'running' && j && j.status === 'error') {
+          setErr(j.error || '生成失败');
+        } else if (prev === 'running' && j && j.status === 'cancelled') {
+          setMsg('已停止生成');
+        }
+      } catch (e) {
+        if (dead) return;
+        timer = setTimeout(poll, 3000); // 网络抖动或手机切后台：不打扰，稍后重试
+      }
+    };
+    poll();
+    return () => { dead = true; if (timer) clearTimeout(timer); };
+  }, [date, tick]);
 
   const months = useMemo(() => {
     const m = new Map();
@@ -36,14 +77,20 @@ export default function Notes({ go }) {
 
   const gen = async () => {
     if (busy) return;
-    setBusy(true); setMsg(''); setErr('');
+    setMsg(''); setErr('');
     try {
-      const r = await api('/api/ai/summary', { method: 'POST', body: { date } });
-      setMsg(`${r.date} 的饮食总结已生成`);
-      await load();
-      setCur({ ...r, source: 'ai', category: '饮食总结' });
+      const r = await api('/api/ai/summary/start', { method: 'POST', body: { date } });
+      if (r.job && r.job.status === 'running') setBusy(true);
+      setTick((n) => n + 1); // 重新开始轮询
     } catch (e) { setErr(e.message); }
-    setBusy(false);
+  };
+
+  const cancel = async () => {
+    try {
+      await api('/api/ai/summary/cancel', { method: 'POST', body: { date } });
+      setBusy(false); setMsg('已停止生成');
+      setTick((n) => n + 1);
+    } catch (e) { setErr(e.message); }
   };
 
   const open = (id) => api('/api/summaries/' + id).then(setCur).catch((e) => setErr(e.message));
@@ -71,12 +118,16 @@ export default function Notes({ go }) {
         </div>
         <div className="row" style={{ gap: 8 }}>
           <button className="btn sm grow" disabled={busy} onClick={gen}>
-            {busy ? '正在生成…' : (hasToday ? `重新生成 ${date === todayLocal() ? '今天' : date.slice(5)} 的总结` : `生成 ${date === todayLocal() ? '今天' : date.slice(5)} 的饮食总结`)}
+            {busy ? '后台生成中…' : (hasToday ? `重新生成 ${date === todayLocal() ? '今天' : date.slice(5)} 的总结` : `生成 ${date === todayLocal() ? '今天' : date.slice(5)} 的饮食总结`)}
           </button>
-          <button className="btn sm ghost" onClick={() => go('chat', 'date=' + date)}>问 AI</button>
+          {busy
+            ? <button className="btn sm danger" onClick={cancel}>停止生成</button>
+            : <button className="btn sm ghost" onClick={() => go('chat', 'date=' + date)}>问 AI</button>}
         </div>
         <div className="sub" style={{ marginTop: 8 }}>
-          依据这天的饮食记录、营养目标和体重活动，生成「今日概览 / 亮点 / 需要注意 / 明日建议」四节。想针对总结追问，点「问 AI」。
+          {busy
+            ? '生成在服务器后台进行，可以切到别的页面或退出 App，回来还能看到进度；想中途停掉就点「停止生成」。'
+            : '依据这天的饮食记录、Health Connect 健康数据、Intervals.icu 训练体能和 OpenGym 动作明细，生成「每日健康简报」。点生成后会在后台进行，不用盯着页面。'}
         </div>
         {msg && <div className="sub" style={{ marginTop: 8, color: 'var(--green)' }}>{msg}</div>}
         {err && <div className="err" style={{ marginTop: 8 }}>{err}</div>}

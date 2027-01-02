@@ -79,7 +79,7 @@ docker compose up -d
 
 ## Android App（APK）
 
-到 [Releases](https://github.com/xcvg661/shiguang/releases/latest) 下载 `shiguang-v0.8.9.apk` 安装（Android 8.0+，需允许"安装未知来源应用"）。仓库为公开，下载不需要登录。
+到 [Releases](https://github.com/xcvg661/shiguang/releases/latest) 下载 `shiguang-v0.9.0.apk` 安装（Android 8.0+，需允许"安装未知来源应用"）。仓库为公开，下载不需要登录。
 
 ## 界面与功能说明
 
@@ -125,6 +125,17 @@ App 内 设置 → AI 服务：内置 Kimi / DeepSeek / 通义 / 智谱 / OpenAI
 拉取模型/测试连通直接用表单里填的内容，不必先保存；失败时会明确指出原因（Key 无效 401/403、地址格式不对、域名解析失败、连接超时、证书校验失败、接口没有模型列表等），并列出尝试过的完整地址和每条的失败原因。
 
 ## AI 对话与饮食总结
+
+### 后台生成总结（v0.9.0）
+
+总结页点「生成 / 重新生成」后，AI 调用在**服务器后台**进行，页面只负责轮询进度：
+
+- 点击立刻返回，不会卡住页面；**切到别的页面、退出 App、锁屏都不影响**服务端继续生成
+- 回到总结页如果还在生成，会显示「后台生成中…」并接着轮询；生成完自动刷新列表并打开结果
+- 生成过程中可以点「停止生成」：服务端会中断模型请求，任务标记为已停止，不会写入不完整的内容；之后可再点生成重新开始
+- 同一用户同一天正在生成时重复点击会复用同一个任务，不会重复调用 AI
+- 任务状态只存在服务进程内存里：NAS 服务重启后任务会消失，重新点一次即可
+- 相关接口：`POST /api/ai/summary/start`（开始，返回 job）、`GET /api/ai/summary/job?date=`（查询）、`POST /api/ai/summary/cancel`（停止）；旧的同步接口 `POST /api/ai/summary` 保留
 
 ### Intervals.icu（训练与体能数据）
 

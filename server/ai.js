@@ -138,6 +138,8 @@ async function chat(cfg, messages, model, opts = {}) {
   if (!normBase(cfg.baseUrl)) throw new Error('请先填写接口地址（Base URL）');
   if (!cfg.apiKey) throw new Error('请先填写 API Key');
   const maxTokens = opts.maxTokens || 1500;
+  const timeoutSignal = AbortSignal.timeout(120000);
+  const signal = opts.signal ? AbortSignal.any([timeoutSignal, opts.signal]) : timeoutSignal;
   let lastErr = '';
   for (const b of baseCandidates(cfg.baseUrl)) {
     const url = b + '/chat/completions';
@@ -147,9 +149,10 @@ async function chat(cfg, messages, model, opts = {}) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.apiKey}` },
         body: JSON.stringify({ model: model || cfg.model, messages, temperature: 0.2, max_tokens: maxTokens }),
-        signal: AbortSignal.timeout(120000),
+        signal,
       });
     } catch (e) {
+      if (opts.signal && opts.signal.aborted) throw new Error('已停止生成');
       const code = errCode(e);
       lastErr = `${explain({ code, message: String(e.message || e) }, 'chat')}（${url}）`;
       continue;
@@ -240,7 +243,7 @@ export async function aiChat({ messages = [], context = '' } = {}) {
   return String(reply || '').trim();
 }
 
-export async function aiDailySummary({ context = '' } = {}) {
+export async function aiDailySummary({ context = '', signal } = {}) {
   const cfg = aiConfig();
   if (!cfg.baseUrl || !cfg.apiKey || !cfg.model) throw new Error('还没配置 AI，请到 设置 → AI 服务 填写接口地址、Key 并选择模型');
   if (!context.trim()) throw new Error('没有可总结的饮食数据');
@@ -315,11 +318,11 @@ export async function aiDailySummary({ context = '' } = {}) {
 - 训练记录是 Intervals 统计与 OpenGym 动作明细合并后的结果：同一场训练只有一行，不要重复列；没有的字段留「—」。`;
   const msgs = [{ role: 'system', content: sys }, { role: 'user', content: context }];
   let truncated = false;
-  let raw = await chat(cfg, msgs, cfg.model, { maxTokens: 4000, onTruncated: () => { truncated = true; } });
+  let raw = await chat(cfg, msgs, cfg.model, { maxTokens: 4000, signal, onTruncated: () => { truncated = true; } });
   if (truncated) {
     // 被 max_tokens 截断（常见于思考型模型）：放宽额度重试一次
     truncated = false;
-    raw = await chat(cfg, msgs, cfg.model, { maxTokens: 7000, onTruncated: () => { truncated = true; } });
+    raw = await chat(cfg, msgs, cfg.model, { maxTokens: 7000, signal, onTruncated: () => { truncated = true; } });
     if (truncated) throw new Error('模型输出被长度限制截断，总结不完整。请换用非思考型或更快的模型重试');
   }
   return String(raw || '').replace(/^```(?:markdown|md)?\s*/i, '').replace(/```\s*$/, '').trim();
