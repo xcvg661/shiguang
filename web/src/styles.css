@@ -4,11 +4,12 @@
   --blue: #2f7bff; --green: #2ec46f; --orange: #ff9f43; --red: #ff5c5c; --yellow: #ffd166;
 }
 html, body, #root { height: 100%; }
-body { background: var(--bg); color: var(--ink); font: 15px/1.5 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+body { background: var(--bg); color: var(--ink); font: 15px/1.5 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; overflow: hidden; overscroll-behavior: none; }
 button { font: inherit; color: inherit; background: none; border: none; cursor: pointer; }
 input, select, textarea { font: inherit; color: inherit; }
-.app { max-width: 520px; margin: 0 auto; min-height: 100%; display: flex; flex-direction: column; padding-top: env(safe-area-inset-top); }
-.page { flex: 1; padding: 14px 14px 86px; }
+/* 整页固定高度：.page 自己滚动，底栏在 flex 里不跟着滚动（Android WebView 里 fixed 底栏滚动时会漂移） */
+.app { max-width: 520px; margin: 0 auto; height: 100%; display: flex; flex-direction: column; padding-top: env(safe-area-inset-top); }
+.page { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; padding: 14px; }
 .center { display: grid; place-items: center; height: 100%; color: var(--sub); }
 
 /* 登录 */
@@ -28,7 +29,7 @@ input, select, textarea { font: inherit; color: inherit; }
 .btn.danger { background: var(--red); }
 
 /* 底栏 */
-.tabbar { position: fixed; bottom: 0; left: 50%; transform: translateX(-50%); width: 100%; max-width: 520px; display: flex; background: var(--card); border-top: 1px solid var(--line); padding: 6px 8px calc(6px + env(safe-area-inset-bottom)); z-index: 10; }
+.tabbar { flex: none; display: flex; background: var(--card); border-top: 1px solid var(--line); padding: 6px 8px calc(6px + env(safe-area-inset-bottom)); z-index: 10; }
 .tabbar button { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 4px 0; color: var(--sub); font-size: 11px; border-radius: 10px; }
 .tabbar button .ic { font-size: 20px; line-height: 1; }
 .tabbar button.on { color: var(--blue); font-weight: 600; }
@@ -118,6 +119,14 @@ input, select, textarea { font: inherit; color: inherit; }
 .md-body code { background: var(--line); border-radius: 4px; padding: 1px 5px; font-size: 13px; }
 .md-body pre { background: #1c2333; color: #e6e9f0; padding: 10px 12px; border-radius: 10px; overflow: auto; font-size: 12px; }
 .md-body a { color: var(--blue); }
+.md-body ol { margin: 6px 0 6px 20px; }
+.md-body hr { border: none; border-top: 1px solid var(--line); margin: 12px 0; }
+.md-table-wrap { overflow-x: auto; margin: 8px 0 10px; -webkit-overflow-scrolling: touch; }
+.md-body table { border-collapse: collapse; width: 100%; font-size: 13px; }
+.md-body th, .md-body td { border: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
+.md-body th { background: #eef4ff; font-weight: 600; color: var(--ink); white-space: nowrap; }
+.md-body td:first-child { white-space: nowrap; }
+.md-body tr:nth-child(even) td { background: #fafbfe; }
 
 /* 弹层 */
 .mask { position: fixed; inset: 0; background: rgba(20, 25, 40, .45); z-index: 20; display: flex; align-items: flex-end; justify-content: center; }
@@ -130,7 +139,8 @@ input, select, textarea { font: inherit; color: inherit; }
 @keyframes sp { to { transform: rotate(360deg); } }
 
 /* AI 对话 */
-.chat-page { display: flex; flex-direction: column; height: calc(100vh - 150px); }
+.chat-page { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.chat-list { min-height: 0; }
 .chat-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-bottom: 6px; }
 .bubble { max-width: 86%; padding: 10px 13px; border-radius: 14px; font-size: 14px; line-height: 1.55; word-break: break-word; }
 .bubble.me { align-self: flex-end; background: var(--blue); color: #fff; border-bottom-right-radius: 5px; }

@@ -15,7 +15,6 @@ const TABS = [
   { k: 'stats', t: '趋势', icon: '📈' },
   { k: 'add', t: '', icon: '＋' },
   { k: 'notes', t: '总结', icon: '📝' },
-  { k: 'chat', t: '问 AI', icon: '💬' },
   { k: 'settings', t: '设置', icon: '⚙️' },
 ];
 
@@ -55,9 +54,13 @@ export default function App() {
   }, []);
 
   // 切换底部标签时回到页面顶部，否则会保留上一页的滚动位置（点「设置」时顶部标签栏会被顶出屏幕）
+  const pageRef = useRef(null);
   const prevTabRef = useRef(null);
   useEffect(() => {
-    if (prevTabRef.current !== null && prevTabRef.current !== tab) window.scrollTo(0, 0);
+    if (prevTabRef.current !== null && prevTabRef.current !== tab) {
+      if (pageRef.current) pageRef.current.scrollTop = 0;
+      window.scrollTo(0, 0);
+    }
     prevTabRef.current = tab;
   }, [tab]);
 
@@ -83,7 +86,7 @@ export default function App() {
 
   return (
     <div className="app">
-      <div className="page">
+      <div className="page" ref={pageRef}>
         <ErrorBoundary key={tab} onReset={() => go('home')}>
           {tab === 'home' && <Home go={go} />}
           {tab === 'stats' && <Stats />}
@@ -95,7 +98,7 @@ export default function App() {
       </div>
       <nav className="tabbar">
         {TABS.map((t) => (
-          <button key={t.k} className={t.k === 'add' ? 'add' : tab === t.k ? 'on' : ''} onClick={() => go(t.k)}>
+          <button key={t.k} className={t.k === 'add' ? 'add' : (tab === t.k || (t.k === 'notes' && tab === 'chat')) ? 'on' : ''} onClick={() => go(t.k)}>
             <span className="ic">{t.icon}</span>
             {t.t && <span className="lb">{t.t}</span>}
           </button>
