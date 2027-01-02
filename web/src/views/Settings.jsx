@@ -494,6 +494,63 @@ function Intervals() {
   );
 }
 
+// OpenGym：力量训练明细（动作、组数、重量、次数）
+function Opengym() {
+  const [c, setC] = useState(null);
+  const [baseUrl, setBaseUrl] = useState('');
+  const [name, setName] = useState('');
+  const [password, setPassword] = useState('');
+  const [msg, setMsg] = useState('');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const load = () => api('/api/opengym/config').then((r) => {
+    setC(r); setBaseUrl(r.baseUrl || ''); setName(r.name || ''); setPassword(''); setErr('');
+  }).catch((e) => setErr(e.message));
+  useEffect(() => { load(); }, []);
+
+  const save = async () => {
+    setBusy(true); setMsg(''); setErr('');
+    try {
+      const body = { baseUrl: baseUrl.trim(), name: name.trim() };
+      if (password) body.password = password;
+      await api('/api/opengym/config', { method: 'PUT', body });
+      setPassword('');
+      setC(await api('/api/opengym/config'));
+      setMsg('已保存');
+    } catch (e) { setErr(e.message); }
+    setBusy(false);
+  };
+
+  const test = async () => {
+    setBusy(true); setMsg(''); setErr('');
+    try {
+      const r = await api('/api/opengym/test', { method: 'POST' });
+      const i = r.info || {};
+      setMsg(`连接正常：共 ${i.workouts} 条训练记录${i.lastWorkout ? ` · 最近一次 ${i.lastWorkout}` : ''}${i.lastWeight != null ? ` · 体重 ${i.lastWeight} kg` : ''}`);
+    } catch (e) { setErr(e.message); }
+    setBusy(false);
+  };
+
+  return (
+    <div className="card">
+      <h3>OpenGym<small className="hint">{c?.ready ? '已连接' : '未配置'}</small></h3>
+      <div className="sub" style={{ marginBottom: 10 }}>
+        接入后，每日总结会额外带上力量训练的具体动作、组数、重量和次数。填 openGym 的登录用户名与密码即可（服务端会自动换取会话，约 90 天有效）。
+      </div>
+      <div className="field"><label>地址</label><input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="http://192.168.1.8:8095" /></div>
+      <div className="field"><label>用户名</label><input value={name} onChange={(e) => setName(e.target.value)} placeholder="xcvg" /></div>
+      <div className="field"><label>密码</label><input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder={c?.hasPassword ? '已保存，留空则不修改' : '登录密码'} /></div>
+      {msg && <div className="sub" style={{ marginTop: 8, color: 'var(--green)' }}>{msg}</div>}
+      {err && <div className="err" style={{ marginTop: 8 }}>{err}</div>}
+      <div className="row" style={{ gap: 8, marginTop: 12 }}>
+        <button className="btn ghost sm grow" disabled={busy || !c?.ready} onClick={test}>测试连接</button>
+        <button className="btn sm grow" disabled={busy} onClick={save}>保存</button>
+      </div>
+    </div>
+  );
+}
+
 function Connect() {
   const native = isNative();
   return (
@@ -502,6 +559,7 @@ function Connect() {
       {updatePlugin() && <div className="card"><AppUpdate /></div>}
       <HealthConnect native={native} />
       <Intervals />
+      <Opengym />
     </>
   );
 }

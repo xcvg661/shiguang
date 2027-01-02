@@ -134,9 +134,10 @@ export async function listModels({ baseUrl, apiKey } = {}) {
   throw new Error(`${hint}。已尝试：${detail}`);
 }
 
-async function chat(cfg, messages, model) {
+async function chat(cfg, messages, model, opts = {}) {
   if (!normBase(cfg.baseUrl)) throw new Error('请先填写接口地址（Base URL）');
   if (!cfg.apiKey) throw new Error('请先填写 API Key');
+  const maxTokens = opts.maxTokens || 1500;
   let lastErr = '';
   for (const b of baseCandidates(cfg.baseUrl)) {
     const url = b + '/chat/completions';
@@ -145,8 +146,8 @@ async function chat(cfg, messages, model) {
       r = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.apiKey}` },
-        body: JSON.stringify({ model: model || cfg.model, messages, temperature: 0.2, max_tokens: 1500 }),
-        signal: AbortSignal.timeout(90000),
+        body: JSON.stringify({ model: model || cfg.model, messages, temperature: 0.2, max_tokens: maxTokens }),
+        signal: AbortSignal.timeout(120000),
       });
     } catch (e) {
       const code = errCode(e);
@@ -155,7 +156,11 @@ async function chat(cfg, messages, model) {
     }
     if (r.ok) {
       const j = await r.json();
-      return j.choices?.[0]?.message?.content || '';
+      const ch = j.choices?.[0];
+      const text = ch?.message?.content || '';
+      // 输出被 max_tokens 截断时，后续表格会缺半截；调用方负责提示重试
+      if (ch?.finish_reason === 'length' && opts.onTruncated) opts.onTruncated();
+      return text;
     }
     const body = (await r.text().catch(() => '')).slice(0, 300);
     lastErr = `${explain({ status: r.status, body }, 'chat')}（HTTP ${r.status} ${url}）${body ? '：' + body : ''}`;
@@ -282,6 +287,7 @@ export async function aiDailySummary({ context = '' } = {}) {
 🚴 **训练记录（近 8 日）**（没有任何训练数据时整节省略）
 | 日期 | 项目 | 时长 | 平均心率 | 负荷 | 强度系数 |
 |---|---|---|---|---|---|
+- 若给了 OpenGym 的动作明细，在本节末尾补 1 行「动作明细：动作名 组数×次数 @重量；…」（只写最近一次，≤60 字），没有就不写
 - 1-2 条要点：训练频率、项目是否单一、是否连续多天未训练
 
 📈 **体能状态曲线**（没有 CTL/ATL/TSB 数据时整节省略）
@@ -305,7 +311,15 @@ export async function aiDailySummary({ context = '' } = {}) {
 - 不要输出上面未列出的章节，不要寒暄，不要用代码块包裹
 - 表格每个单元格简短（≤18 字），关键数字用 **加粗**
 - 训练负荷/强度系数/CTL/ATL/TSB/FTP 只来自 Intervals.icu；睡眠时长与步数优先用 Health Connect，睡眠评分优先用 Intervals.icu`;
-  const raw = await chat(cfg, [{ role: 'system', content: sys }, { role: 'user', content: context }], cfg.model);
+  const msgs = [{ role: 'system', content: sys }, { role: 'user', content: context }];
+  let truncated = false;
+  let raw = await chat(cfg, msgs, cfg.model, { maxTokens: 4000, onTruncated: () => { truncated = true; } });
+  if (truncated) {
+    // 被 max_tokens 截断（常见于思考型模型）：放宽额度重试一次
+    truncated = false;
+    raw = await chat(cfg, msgs, cfg.model, { maxTokens: 7000, onTruncated: () => { truncated = true; } });
+    if (truncated) throw new Error('模型输出被长度限制截断，总结不完整。请换用非思考型或更快的模型重试');
+  }
   return String(raw || '').replace(/^```(?:markdown|md)?\s*/i, '').replace(/```\s*$/, '').trim();
 }
 

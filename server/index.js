@@ -7,6 +7,7 @@ import { createUser, verifyUser, createSession, sessionUser, dropSession, tokenU
 import { recognize, aiTest, listModels, aiChat, aiDailySummary } from './ai.js';
 import { handleMcpHttp } from './mcp.js';
 import { intervalsConfig, intervalsReady, intervalsTest, intervalsContext, clearIntervalsCache } from './intervals.js';
+import { opengymConfig, opengymReady, opengymTest, opengymContext, clearOpengymCache } from './opengym.js';
 import { bootstrapMode, latestReleaseInfo, prepareUpdate, confirmIfTrying, lastFailure, scheduleSwitchExit, pruneSnapshots, pruneVersions } from './selfupdate.mjs';
 
 function mcpAuthenticate(req) {
@@ -249,6 +250,16 @@ async function dietContext(uid, date) {
     }
   }
 
+  // OpenGym：力量训练明细（动作、组数、重量、次数）。未配置或失败时跳过，不影响总结
+  if (opengymReady()) {
+    try {
+      const og = await opengymContext(date);
+      if (og) lines.push(og);
+    } catch (e) {
+      lines.push(`OpenGym 数据获取失败（不影响其它部分）：${String(e.message || e)}`);
+    }
+  }
+
   if (sum) lines.push(`当天已有总结（${sum.title || '饮食总结'}）：\n${String(sum.content).slice(0, 3000)}`);
   return lines.join('\n');
 }
@@ -485,6 +496,32 @@ async function api(req, res, p, u) {
   if (p === '/api/intervals/test' && M === 'POST') {
     need(); if (!user.is_admin) throw new Error('需要管理员');
     return send(res, 200, { info: await intervalsTest() });
+  }
+  // ---------- OpenGym 力量训练 ----------
+  if (p === '/api/opengym/config') {
+    const x = need();
+    if (M === 'GET') {
+      const c = opengymConfig();
+      return send(res, 200, {
+        baseUrl: c.baseUrl || 'http://192.168.1.8:8095',
+        name: c.name,
+        hasPassword: Boolean(c.password),
+        ready: opengymReady(),
+      });
+    }
+    if (M === 'PUT') {
+      if (!x.is_admin) throw new Error('需要管理员');
+      const b = await readBody(req);
+      if (b.baseUrl !== undefined) setSetting('opengym_base', String(b.baseUrl).trim());
+      if (b.name !== undefined) setSetting('opengym_name', String(b.name).trim());
+      if (b.password) setSetting('opengym_password', String(b.password));
+      clearOpengymCache();
+      return send(res, 200, { ok: 1 });
+    }
+  }
+  if (p === '/api/opengym/test' && M === 'POST') {
+    need(); if (!user.is_admin) throw new Error('需要管理员');
+    return send(res, 200, { info: await opengymTest() });
   }
   if (p === '/api/ai/models' && M === 'POST') {
     need();
