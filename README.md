@@ -79,7 +79,7 @@ docker compose up -d
 
 ## Android App（APK）
 
-到 [Releases](https://github.com/xcvg661/shiguang/releases/latest) 下载 `shiguang-v0.8.5.apk` 安装（Android 8.0+，需允许"安装未知来源应用"）。仓库为公开，下载不需要登录。
+到 [Releases](https://github.com/xcvg661/shiguang/releases/latest) 下载 `shiguang-v0.8.6.apk` 安装（Android 8.0+，需允许"安装未知来源应用"）。仓库为公开，下载不需要登录。
 
 ## 界面与功能说明
 

@@ -86,6 +86,18 @@ function totalsOf(userId, date) {
 function parseExtra(s) { try { return s ? JSON.parse(s) : null; } catch { return null; } }
 const fmtMin = (v) => `${Math.floor(v / 60)} 小时 ${Math.round(v % 60)} 分钟`;
 const r1 = (v) => Math.round(Number(v) * 10) / 10;
+const WEEK_CN = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+const weekdayOf = (d) => { try { return WEEK_CN[new Date(d + 'T00:00:00').getDay()] || ''; } catch { return ''; } };
+
+// 运动类型：Health Connect 里以 "[力量训练, 跑步]" 这种字符串存在 extra.types
+function parseTypes(extra) {
+  const t = (extra || {}).types;
+  if (Array.isArray(t)) return t.filter(Boolean).join('、');
+  if (typeof t !== 'string') return '';
+  const s = t.replace(/^\s*\[|\]\s*$/g, '').trim();
+  if (!s) return '';
+  return s.split(',').map((x) => x.trim().replace(/^["']|["']$/g, '')).filter(Boolean).join('、');
+}
 
 function healthContext(uid, date) {
   const rows = db.prepare('select metric,val,extra from health_series where user_id=? and date=?').all(uid, date);
@@ -158,6 +170,41 @@ function healthContext(uid, date) {
   const prevW = db.prepare(`select date, val from health_series where user_id=? and metric='weight' and date < ? order by date desc limit 2`).all(uid, date);
   if (lastW) out.push(`- 最近一次体重记录：${lastW.date}，${r1(lastW.val)} kg`);
   if (prevW.length === 2) out.push(`- 上一次体重：${prevW[1].date}，${r1(prevW[1].val)} kg`);
+
+  // 近 7 天逐日明细（含今天），AI 可直接做成表格；缺的写「—」
+  const from7 = db.prepare(`select date(?, '-6 day') d`).get(date).d;
+  const daily = db.prepare(`select date, metric, val, extra from health_series
+    where user_id=? and date >= ? and date <= ? order by date`).all(uid, from7, date);
+  if (daily.length) {
+    const byDate = new Map();
+    for (const r of daily) {
+      if (!byDate.has(r.date)) byDate.set(r.date, new Map());
+      byDate.get(r.date).set(r.metric, r);
+    }
+    out.push('近 7 天逐日明细（含今天；「—」表示当天该项无数据；日期｜星期｜睡眠｜深睡｜REM｜静息心率｜HRV｜血氧｜步数｜运动）：');
+    out.push('日期 | 星期 | 睡眠 | 深睡 | REM | 静息心率 | HRV | 血氧 | 步数 | 运动');
+    const KEEP_METRICS = ['sleep_min', 'resting_hr', 'hrv', 'spo2', 'steps', 'exercise_min'];
+    for (const [d, mm] of [...byDate.entries()].sort()) {
+      const g = (k) => (mm.has(k) && mm.get(k).val != null ? mm.get(k).val : null);
+      // 这一天这些指标全空就不输出该行（避免整行「—」的空行）
+      if (!KEEP_METRICS.some((k) => g(k) != null)) continue;
+      const sl = g('sleep_min');
+      const se = sl != null ? (parseExtra(mm.get('sleep_min').extra) || {}) : {};
+      const ex = g('exercise_min');
+      out.push([
+        d,
+        weekdayOf(d),
+        sl != null ? `${Math.floor(sl / 60)}h${String(Math.round(sl % 60)).padStart(2, '0')}m` : '—',
+        se.deep != null ? `${Math.round(se.deep)} 分钟` : '—',
+        se.rem != null ? `${Math.round(se.rem)} 分钟` : '—',
+        g('resting_hr') != null ? String(r1(g('resting_hr'))) : '—',
+        g('hrv') != null ? String(r1(g('hrv'))) : '—',
+        g('spo2') != null ? `${r1(g('spo2'))}%` : '—',
+        g('steps') != null ? String(Math.round(g('steps'))) : '—',
+        ex != null ? `${Math.round(ex)} 分钟` : '—',
+      ].join(' | '));
+    }
+  }
 
   return out;
 }
