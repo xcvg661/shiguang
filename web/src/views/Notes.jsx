@@ -3,7 +3,7 @@ import { api, todayLocal, addDays } from '../api.js';
 import { md } from '../md.js';
 
 // 只展示饮食类总结（含老数据里的「每日总结」）
-const DIET_CATS = ['饮食总结', '每日总结'];
+const DIET_CATS = ['饮食总结', '每日总结', '饮食'];
 
 export default function Notes({ go }) {
   const [all, setAll] = useState([]);

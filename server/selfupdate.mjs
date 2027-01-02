@@ -222,6 +222,9 @@ export async function prepareUpdate(targetVersion) {
 
     fs.rmSync(finalDir, { recursive: true, force: true });
     fs.renameSync(partDir, finalDir);
+    // 控制目录大小：备份最多保留若干份、下载的版本目录最多保留若干份
+    try { pruneSnapshots(); } catch { /* 忽略 */ }
+    try { pruneVersions(); } catch { /* 忽略 */ }
     return { target: ver, trying };
   } catch (e) {
     updating = false;
@@ -230,6 +233,59 @@ export async function prepareUpdate(targetVersion) {
 }
 
 function FAILED_PATH() { return path.join(VER_DIR, 'failed.json'); }
+
+// 当前正在运行的版本目录（selfupdate.mjs 位于 <版本目录>/server/ 下）
+const RUNNING_DIR = path.resolve(import.meta.dirname, '..');
+
+// 保留最近若干个数据库备份，删除更早的（默认保留 7 份，可用 SNAPSHOT_KEEP 覆盖）
+export function pruneSnapshots(keep = Number(process.env.SNAPSHOT_KEEP || 7)) {
+  const dir = path.join(DATA_DIR, 'snapshots');
+  try {
+    if (!fs.existsSync(dir)) return 0;
+    const limit = Math.max(1, keep || 7);
+    const files = fs.readdirSync(dir)
+      .filter((f) => f.startsWith('before-') && f.endsWith('.db'))
+      .map((f) => { const p = path.join(dir, f); return { p, m: fs.statSync(p).mtimeMs }; })
+      .sort((a, b) => b.m - a.m);
+    let removed = 0;
+    for (const extra of files.slice(limit)) { try { fs.rmSync(extra.p, { force: true }); removed++; } catch { /* 忽略 */ } }
+    return removed;
+  } catch { return 0; }
+}
+
+// 保留最近若干份下载的版本目录，删除更早的（默认 3 份，可用 VERSION_KEEP 覆盖）；保护正在运行的版本和正在试运行的版本
+export function pruneVersions(keep = Number(process.env.VERSION_KEEP || 3)) {
+  try {
+    fs.mkdirSync(VER_DIR, { recursive: true });
+    const limit = Math.max(1, keep || 3);
+    const running = path.resolve(RUNNING_DIR);
+    let tryingVer = '';
+    try { if (fs.existsSync(TRYING_FILE)) tryingVer = String(JSON.parse(fs.readFileSync(TRYING_FILE, 'utf8')).version || ''); } catch { tryingVer = ''; }
+    const protect = new Set([running]);
+    if (tryingVer) protect.add(path.resolve(path.join(VER_DIR, tryingVer)));
+    // 未完成下载的临时目录：超过 1 小时清理掉
+    const cutoff = Date.now() - 3600 * 1000;
+    for (const n of fs.readdirSync(VER_DIR)) {
+      if (!n.endsWith('.part')) continue;
+      const p = path.join(VER_DIR, n);
+      try { if (fs.statSync(p).mtimeMs < cutoff) fs.rmSync(p, { recursive: true, force: true }); } catch { /* 忽略 */ }
+    }
+    const dirs = fs.readdirSync(VER_DIR).map((n) => {
+      const p = path.join(VER_DIR, n);
+      try {
+        if (!fs.statSync(p).isDirectory()) return null;
+        if (!fs.existsSync(path.join(p, 'server', 'index.js'))) return null;
+        return { n, p, m: fs.statSync(p).mtimeMs };
+      } catch { return null; }
+    }).filter(Boolean).sort((a, b) => b.m - a.m);
+    let removed = 0;
+    for (const d of dirs.slice(limit)) {
+      if (protect.has(path.resolve(d.p))) continue; // 当前运行/试运行的版本绝不删
+      try { fs.rmSync(d.p, { recursive: true, force: true }); removed++; } catch { /* 忽略 */ }
+    }
+    return removed;
+  } catch { return 0; }
+}
 
 // 确认当前试运行版本：数据库可读写后删除 trying 标记
 export function confirmIfTrying() {

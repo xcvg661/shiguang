@@ -2,11 +2,11 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { db, UPLOAD_DIR, getSetting, setSetting } from './db.js';
+import { db, UPLOAD_DIR, DATA_DIR, getSetting, setSetting } from './db.js';
 import { createUser, verifyUser, createSession, sessionUser, dropSession, tokenUser, newToken, hashPw } from './auth.js';
 import { recognize, aiTest, listModels, aiChat, aiDailySummary } from './ai.js';
 import { handleMcpHttp } from './mcp.js';
-import { bootstrapMode, latestReleaseInfo, prepareUpdate, confirmIfTrying, lastFailure, scheduleSwitchExit } from './selfupdate.mjs';
+import { bootstrapMode, latestReleaseInfo, prepareUpdate, confirmIfTrying, lastFailure, scheduleSwitchExit, pruneSnapshots, pruneVersions } from './selfupdate.mjs';
 
 function mcpAuthenticate(req) {
   const h = req.headers.authorization || '';
@@ -296,7 +296,7 @@ async function api(req, res, p, u) {
     const entries = db.prepare('select * from entries where user_id=? and date=? order by id').all(x.id, date);
     const profile = db.prepare('select * from profile where user_id=?').get(x.id);
     const w = db.prepare('select * from weights where user_id=? and date=?').get(x.id, date);
-    const summary = db.prepare("select id,title,category,created_at from summaries where user_id=? and date=? and category in ('饮食总结','每日总结') order by id desc limit 1").get(x.id, date);
+    const summary = db.prepare("select id,title,category,created_at from summaries where user_id=? and date=? and category in ('饮食总结','每日总结','饮食') order by id desc limit 1").get(x.id, date);
     const activity = db.prepare('select * from activity where user_id=? and date=?').get(x.id, date) || null;
     return send(res, 200, { date, entries, totals: totalsOf(x.id, date), profile, weight: w || null, summary: summary || null, activity });
   }
@@ -436,6 +436,7 @@ async function api(req, res, p, u) {
         .run(x.id, date, title, content);
       id = Number(r.lastInsertRowid);
     }
+    syncSummaryFile(x.id, date);
     return send(res, 200, { id, date, title, content });
   }
 
@@ -449,6 +450,7 @@ async function api(req, res, p, u) {
     const cat = normalizeCat(b.category || b.type, title + ' ' + b.content);
     const r = db.prepare('insert into summaries(user_id,date,title,content,source,category) values(?,?,?,?,?,?)')
       .run(x.id, date, title.slice(0, 60), String(b.content).slice(0, 20000), b.source || 'external', cat);
+    if (DIET_CATS.has(cat)) syncSummaryFile(x.id, date);
     return send(res, 200, { id: Number(r.lastInsertRowid), category: cat });
   }
   if (p === '/api/summaries') {
@@ -478,9 +480,15 @@ async function api(req, res, p, u) {
       const content = b.content !== undefined ? String(b.content).slice(0, 20000) : s.content;
       const date = validDate(b.date) ? b.date : s.date;
       db.prepare('update summaries set category=?, title=?, content=?, date=? where id=?').run(cat, title, content, date, s.id);
+      if (date !== s.date) syncSummaryFile(x.id, s.date);
+      syncSummaryFile(x.id, date);
       return send(res, 200, { ok: 1, category: cat });
     }
-    if (M === 'DELETE') { db.prepare('delete from summaries where id=?').run(s.id); return send(res, 200, { ok: 1 }); }
+    if (M === 'DELETE') {
+      db.prepare('delete from summaries where id=?').run(s.id);
+      syncSummaryFile(x.id, s.date);
+      return send(res, 200, { ok: 1 });
+    }
   }
 
   // ---------- 健康指标（Health Connect 全量指标，按指标+日期存） ----------
@@ -668,8 +676,10 @@ function serveStatic(res, p) {
 }
 
 // 总结分类：预设 每日总结 / 工作 / 健康 / 日报，也允许自定义分类名
+const DIET_CATS = new Set(['饮食总结', '每日总结', '饮食']);
 const CAT_MAP = {
-  general: '每日总结', daily: '每日总结', daily_summary: '每日总结', '每日总结': '每日总结',
+  general: '饮食总结', daily: '饮食总结', daily_summary: '饮食总结', '每日总结': '饮食总结',
+  '饮食': '饮食总结', '饮食总结': '饮食总结', diet: '饮食总结',
   work: '工作', '工作': '工作', '工作日报': '工作',
   health: '健康', '健康': '健康', '健康总结': '健康',
   report: '日报', '日报': '日报', '日报总结': '日报',
@@ -681,7 +691,7 @@ function normalizeCat(input, text) {
   if (/工作|project|meeting|review|okr|项目|会议|代码/.test(t)) return '工作';
   if (/健康|体重|体脂|心率|睡眠|运动|卡路里|health/.test(t)) return '健康';
   if (/日报|早报|晚报/.test(t)) return '日报';
-  return '每日总结';
+  return '饮食总结';
 }
 function defaultTitle(cat) {
   return CAT_MAP[cat] === '工作' ? '工作总结' : CAT_MAP[cat] === '健康' ? '健康总结' : CAT_MAP[cat] === '日报' ? '日报总结' : '每日总结';
@@ -703,8 +713,33 @@ function syncLegacyFromSeries(userId) {
   for (const d of new Set([...Object.keys(st), ...Object.keys(ac)])) upA.run(userId, d, st[d] != null ? Math.round(st[d]) : null, ac[d] != null ? Math.round(ac[d]) : null);
 }
 
+// 把某一天的饮食总结导出成 Markdown 文件：data/summaries/<日期>.md（多条同日用分隔线合并）
+const SUMMARY_EXPORT_DIR = path.join(DATA_DIR, 'summaries');
+function syncSummaryFile(userId, date) {
+  try {
+    const file = path.join(SUMMARY_EXPORT_DIR, `${date}.md`);
+    const rows = db.prepare("select title, content from summaries where user_id=? and date=? and category in ('饮食总结','每日总结','饮食') order by id asc").all(userId, date);
+    if (!rows.length) { if (fs.existsSync(file)) fs.rmSync(file, { force: true }); return null; }
+    fs.mkdirSync(SUMMARY_EXPORT_DIR, { recursive: true });
+    const body = rows.length === 1 ? rows[0].content : rows.map((r) => `## ${r.title || '饮食总结'}\n\n${r.content}`).join('\n\n---\n\n');
+    fs.writeFileSync(file, `# ${date} 饮食总结\n\n${body}\n`, 'utf8');
+    return file;
+  } catch { return null; }
+}
+
+// 启动时：把库里的饮食总结补齐成文件、把超出上限的旧备份/旧版本目录清理掉
+function startupHousekeeping() {
+  try {
+    const pairs = db.prepare("select distinct user_id, date from summaries where category in ('饮食总结','每日总结','饮食')").all();
+    for (const p of pairs) syncSummaryFile(p.user_id, p.date);
+  } catch { /* 忽略 */ }
+  try { const n = pruneSnapshots(); if (n) console.log(`[selfupdate] 清理多余的数据库备份 ${n} 份`); } catch { /* 忽略 */ }
+  try { const n = pruneVersions(); if (n) console.log(`[selfupdate] 清理多余的版本目录 ${n} 个`); } catch { /* 忽略 */ }
+}
+
 server.listen(PORT, () => {
   console.log(`食光 server on http://0.0.0.0:${PORT} (version ${(process.env.APP_VERSION || 'dev').replace(/^v/, '')})`);
   // 试运行版本启动并监听成功后确认升级；若之前有失败记录且当前跑的是镜像版本则保留失败原因供 UI 展示
   if (confirmIfTrying()) console.log('[selfupdate] 新版本已确认，升级完成');
+  startupHousekeeping();
 });

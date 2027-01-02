@@ -79,7 +79,7 @@ docker compose up -d
 
 ## Android App（APK）
 
-到 [Releases](https://github.com/xcvg661/shiguang/releases/latest) 下载 `shiguang-v0.8.4.apk` 安装（Android 8.0+，需允许"安装未知来源应用"）。仓库为公开，下载不需要登录。
+到 [Releases](https://github.com/xcvg661/shiguang/releases/latest) 下载 `shiguang-v0.8.5.apk` 安装（Android 8.0+，需允许"安装未知来源应用"）。仓库为公开，下载不需要登录。
 
 ## 界面与功能说明
 
@@ -136,10 +136,15 @@ App 内 设置 → AI 服务：内置 Kimi / DeepSeek / 通义 / 智谱 / OpenAI
 
 首页底部卡片显示当天的饮食总结入口。`/api/inbox/summary` 推送的其他分类仍会存进数据库，但不在 App 界面展示。
 
-**总结的存储位置**：存在 NAS 数据目录里的 **SQLite 数据库** `data/shiguang.db` 的 `summaries` 表（字段：`user_id, date, title, content(Markdown 原文), source, category, created_at`），数据目录通过容器卷挂载到宿主机的 `/vol1/1000/docker/shiguang/data`（即 `docker-compose.yml` 里 `./data`）。因此：
-- 数据不在镜像里、不在容器层，**升级/重建容器不会丢**；
-- `data/shiguang.db` 可用任意 SQLite 工具直接查看，`summaries.content` 就是原始 Markdown 文本；
-- `data/snapshots/` 下保存自更新前的数据库备份，`data/uploads/` 存照片，`data/versions/` 存自更新下载的程序版本目录（程序文件，非数据）。
+**总结的存储位置**（两处同步保存）：
+1. **数据库**：NAS 数据目录里的 SQLite 数据库 `data/shiguang.db` 的 `summaries` 表（`content` 列是 Markdown 原文）。App 界面读的是这里。
+2. **Markdown 文件**：每个有饮食总结的日期都会在 `data/summaries/<日期>.md` 生成一个 `.md` 文件（同一天多条用 `---` 分隔合并）。新建、重新生成、删除总结都会同步更新对应文件；服务启动时也会把库里已有总结补导出一次。工作、健康等非饮食分类的推送不会写到这个文件夹。
+
+数据目录通过容器卷挂载到宿主机 `/vol1/1000/docker/shiguang/data`（即 `docker-compose.yml` 里的 `./data`），数据不在镜像/容器层，升级重建不会丢。
+
+**目录里其余内容**：
+- `data/snapshots/`：自更新前的数据库备份（`before-<版本>.db`），**最多保留 7 份**（每次备份后和服务启动时自动清理最旧的），可用环境变量 `SNAPSHOT_KEEP` 调整。
+- `data/versions/`：自更新下载的程序目录（不是数据），**最多保留 3 个**（可用 `VERSION_KEEP` 调整；正在运行的版本、正在试运行的版本不会被删；未下载完的 `.part` 目录超 1 小时也会清掉）。
 
 ## MCP 与个人访问令牌（供 AI 客户端直接调用数据）
 
